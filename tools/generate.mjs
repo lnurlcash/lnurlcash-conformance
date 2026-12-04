@@ -438,8 +438,8 @@ const noteKeysAt = (node, purpose, index) => {
 // but the BIP-32 private key at its path:
 //
 //   S            = m/139'/d1/d2/d3/d4     d1..d4 from LUD-05's steps over the domain
-//   S/a'/0/i     wallet: every note the wallet mints, rotates or merges into, and a split's p1
-//   S/a'/1/i     change: a split's p2
+//   S/a'/0/i     wallet: every note the wallet mints or swaps into, but change
+//   S/a'/1/i     change: the last p of a swap with several p
 //   S/a'/2/n'    share n, exported as cx1 = bech32m("cx", chainCode || P compressed)
 //   S/a'/2/n'/i  note i of share n, credited by the SERVICE, which derives it with CKDpub
 //
@@ -531,15 +531,16 @@ const accountRecord = (root, account, {wallet, change, shares}) => ({
   shares: shares.map(([share, indices]) => shareRecord(root, account, share, indices))
 })
 
-// A share's key signs its own registration, over a message that binds the
+// A share's key signs its own registration: BIP-340 over BIP-340's
+// tagged_hash("LNURLcash/<action>", message), the message binding the
 // SERVICE's domain, the lowercased username and, for register and update,
-// the cx1 being put on file (luds 92abbb3, cc186e5).
+// the cx1 being put on file (luds 139c239).
+const addressProofTagOf = action => `LNURLcash/${action}`
 const addressProofMessageOf = (action, domain, username, cx1) =>
-  action === 'unregister'
-    ? `LNURLcash:unregister:${domain}:${username.toLowerCase()}`
-    : `LNURLcash:${action}:${domain}:${username.toLowerCase()}:${cx1}`
+  action === 'unregister' ? `${domain}:${username.toLowerCase()}` : `${domain}:${username.toLowerCase()}:${cx1}`
+const addressProofDigestOf = (action, message) => taggedHash(addressProofTagOf(action), utf8ToBytes(message))
 
-const signShare = (sharePrivateKey, message) => schnorr.sign(sha256(utf8ToBytes(message)), sharePrivateKey, SCHNORR_AUX)
+const signShare = (sharePrivateKey, action, message) => schnorr.sign(addressProofDigestOf(action, message), sharePrivateKey, SCHNORR_AUX)
 
 // ---- superseded derivations, kept so a wallet can sweep -----------------------
 //
@@ -593,7 +594,7 @@ const legacyBranch = (mnemonic, host) => {
 // selfcheck compares every value with a typed copy of the luds files
 // (tools/luds/), so a spec edit and a generator bug can never silently agree.
 
-const LUDS_COMMIT = 'fd80cdd'
+const LUDS_COMMIT = '67fbf61'
 
 const keyPathSpendVectorOf = (secretKey, domain) => {
   const Q = schnorr.getPublicKey(secretKey)
@@ -701,7 +702,7 @@ const lud25DomainCases = () =>
       ['https://user:pass@mint.example/w', 'mint.example'],
       ['lnurlw://mint.example/w', 'mint.example'],
       [bech32.encode('lnurl', bech32.toWords(utf8ToBytes('https://mint.example/w')), 2000).toUpperCase(), 'mint.example'],
-      ['https://Bücher.example/w', 'xn--bcher-kva.example'],
+      ['https://BÜCHER.straße.example/w', 'xn--bcher-kva.xn--strae-oqa.example'],
       [`http://${LUD25_ONION.toUpperCase()}.onion/w`, `${LUD25_ONION}.onion`]
     ].map(([link, domain]) => {
       if (domainOfWithdrawLink(link) !== domain) throw new Error(`domain of ${link}`)
@@ -709,34 +710,161 @@ const lud25DomainCases = () =>
     })
   )
 
-// Mint fees: the credit is amount - base - floor(amount * ppm / 1e6),
-// rounded down to whole satoshis; base is a multiple of 1000.
-const creditOf = (amountMsat, baseFeeMsat, feePpm) => {
-  const net = BigInt(amountMsat) - BigInt(baseFeeMsat) - (BigInt(amountMsat) * BigInt(feePpm)) / 1_000_000n
-  return net <= 0n ? 0 : Number((net / 1000n) * 1000n)
+// Fees (luds 9f2f8b5, 67fbf61): value pays only on its way in. A mint of
+// amount credits amount - base - floor(amount * ppm / 1e6) msat, refused as
+// insufficient value below 1000 msat; a swap keeps the value, every p but
+// the last worth its amount and the last the rest, refused below 1000 msat.
+const creditOf = (amountMsat, baseMsat, ppm) =>
+  Number(BigInt(amountMsat) - BigInt(baseMsat) - (BigInt(amountMsat) * BigInt(ppm)) / 1_000_000n)
+const MIN_NOTE_MSAT = 1000
+const swapOutputsOf = (valuesIn, amounts) => {
+  const rest = valuesIn.reduce((a, b) => a + b, 0) - amounts.reduce((a, b) => a + b, 0)
+  return rest < MIN_NOTE_MSAT ? null : [...amounts, rest]
 }
 const lud25Fees = () => ({
-  description: "Mint fees parsing (null: the fee is unknown), the credit at minting, and a split's and a merge's outputs (error true: any reason).",
-  parse: [
-    ['a mint', {base_fee_msat: 0, fee_ppm: 0}],
-    ['a mint. Mint fees: 1000,2000 and more', {base_fee_msat: 1000, fee_ppm: 2000}],
-    ['Mint fees: 1000,10,21000', {base_fee_msat: 1000, fee_ppm: 10}],
-    ['Mint fees: 1000 , 2000', null],
-    ['Mint fees: 1k,2000', null]
-  ].map(([text_plain, expect]) => ({text_plain, expect})),
+  description:
+    "The credit that fees describe at minting, in whole millisatoshis (error: the invoice request is refused; SERVICE's quoted credit may be higher), and a swap's outputs, which keep the value.",
   mint: [
     [100_500, 0, 0],
     [100_000, 1000, 2000],
     [21_000_999, 1000, 10],
-    [2_100_000_000_000_000, 0, 999_999]
-  ].map(([amount_msat, base_fee_msat, fee_ppm]) => ({amount_msat, base_fee_msat, fee_ppm, credited_msat: creditOf(amount_msat, base_fee_msat, fee_ppm)})),
-  split: [
-    {value_in_msat: 10_000_000, amount_msat: 4_000_000, base_fee_msat: 1000, p1_msat: 4_000_000, p2_msat: 5_999_000},
-    {value_in_msat: 10_000_000, amount_msat: 4_000_500, base_fee_msat: 1000, error: true},
-    {value_in_msat: 10_000_000, amount_msat: 9_999_000, base_fee_msat: 1000, error: 'insufficient value'}
-  ],
-  merge: [{values_in_msat: [1_000_000, 2_000_000, 3_000_000], base_fee_msat: 1000, value_out_msat: 6_002_000}]
+    [2_100_000_000_000_000, 0, 999_999],
+    [1999, 1000, 0]
+  ].map(([amount_msat, base_msat, ppm]) => {
+    const credit = creditOf(amount_msat, base_msat, ppm)
+    return {amount_msat, base_msat, ppm, ...(credit < MIN_NOTE_MSAT ? {error: 'insufficient value'} : {credited_msat: credit})}
+  }),
+  swap: [
+    [[10_000_000], [4_000_000]],
+    [[4_000_000, 6_000_000], []],
+    [[4_000_000, 6_000_000], [3_000_000, 2_000_000]],
+    [[3_000_000, 2_000_000, 5_000_000], [6_000_000]],
+    [[10_000_000], [4_000_500]],
+    [[10_000_000], [10_000_000]]
+  ].map(([values_in_msat, amounts_msat]) => {
+    const out = swapOutputsOf(values_in_msat, amounts_msat)
+    return {values_in_msat, amounts_msat, ...(out ? {values_out_msat: out} : {error: 'insufficient value'})}
+  })
 })
+
+// cs1's human-readable part, read as BOLT-11 reads an amount: a positive
+// whole number of millisatoshis, else refused (null) (luds fda194d).
+const LUD25_HRP_CASES = ['cs10n', 'cs10000p', 'cs210u', 'cs1', 'cs', 'cs0n', 'cs15p']
+const amountOfHrp = hrp => {
+  const m = hrp.match(/^cs([0-9]+)([munp]?)$/)
+  if (!m || /^0[0-9]/.test(m[1])) return null
+  const per = {'': 100_000_000_000n, m: 100_000_000n, u: 100_000n, n: 100n}
+  const n = BigInt(m[1])
+  if (m[2] === 'p') return n > 0n && n % 10n === 0n ? Number(n / 10n) : null
+  const msat = n * per[m[2]]
+  return msat > 0n ? Number(msat) : null
+}
+
+// SERVICE's own reading of a time claim (25.md "Timelocks"): a non-zero
+// nLockTime is a Unix time that is due, an enabled relative lock is
+// time-typed and has elapsed since the note was credited.
+const judgeClaim = ({locktime, sequence}, now, creditedAt) => {
+  if (locktime !== 0 && (locktime < 500_000_000 || locktime > now)) return 'refused'
+  if (sequence >= 2 ** 31) return 'accepted'
+  if (!(sequence & (1 << 22))) return 'refused'
+  return now - creditedAt >= (sequence & 0xffff) * 512 ? 'accepted' : 'refused'
+}
+
+// The bearer note's spend claiming a time; consensus accepts every one.
+const LUD25_BEARER_CREDITED = 1_799_999_000
+const lud25BearerClaims = note => {
+  const claim = (locktime, sequence, clocks) => {
+    const verdicts = clocks.map(now => judgeClaim({locktime, sequence}, now, LUD25_BEARER_CREDITED))
+    return {
+      locktime,
+      sequence,
+      cw1: cw1Of({locktime, sequence, script: note.leaf, controlBlock: note.controlBlock, witness: [note.preimage]}),
+      expect: clocks.length === 1 ? verdicts[0] : Object.fromEntries(clocks.map((now, i) => [now, verdicts[i]]))
+    }
+  }
+  return [
+    claim(LUD25_LOCK_T, (1 << 22) | 2, [LUD25_LOCK_T - 1, LUD25_LOCK_T, LUD25_LOCK_T + 24]),
+    claim(500_000, 0xffffffff, [LUD25_LOCK_T]),
+    claim(0, 1, [LUD25_LOCK_T])
+  ]
+}
+
+// Four leaves under NUMS, tree (hashlock, (op_success, (leaf_version,
+// pubkey_type))): merkle paths of one, two and three hashes, and the two
+// leaves consensus accepts unconditionally but SERVICE refuses. The
+// hashlock's preimage is fixed test material, picked so that its h carries
+// 0x50 (OP_SUCCESS80) as pushed data.
+const LUD25_TREE_PREIMAGE = hexToBytes('c17e56ccdede97b2cc75f6859e2d61fed65c6c501027f871a30eeda13efe7b40')
+const lud25ScriptTree = domain => {
+  const timelockPk = secp256k1.getPublicKey(sha256(utf8ToBytes('LUD-25 test vector timelock key')), true)
+  const leaves = {
+    hashlock: {version: 0xc0, script: bearerLeafOf(sha256(LUD25_TREE_PREIMAGE)), witness: [LUD25_TREE_PREIMAGE], expect: 'accepted'},
+    op_success: {version: 0xc0, script: Uint8Array.of(0x50), witness: [], expect: 'refused'},
+    leaf_version: {version: 0xc2, script: Uint8Array.of(0x51), witness: [], expect: 'refused'},
+    pubkey_type: {version: 0xc0, script: concat(Uint8Array.of(0x21), timelockPk, Uint8Array.of(0xac)), witness: [Uint8Array.of(1)], expect: 'accepted'}
+  }
+  const h = Object.fromEntries(Object.entries(leaves).map(([name, l]) => [name, tapLeafHash(l.script, l.version)]))
+  const inner = tapBranch(h.leaf_version, h.pubkey_type)
+  const middle = tapBranch(h.op_success, inner)
+  const root = tapBranch(h.hashlock, middle)
+  const {t, Q, parity} = taprootOutput(NUMS_H, root)
+  const paths = {
+    hashlock: [middle],
+    op_success: [inner, h.hashlock],
+    leaf_version: [h.pubkey_type, h.op_success, h.hashlock],
+    pubkey_type: [h.leaf_version, h.op_success, h.hashlock]
+  }
+  return {
+    description:
+      "Four leaves under BIP-341's NUMS key, tree (hashlock, (op_success, (leaf_version, pubkey_type))), so the control blocks carry merkle paths of one, two and three hashes. hashlock is a bearer-shaped leaf whose h contains 0x50 as pushed data; it is not the bearer note of h, since its control block is not a bearer note's. op_success is OP_SUCCESS80 and leaf_version a leaf of version 0xc2, both accepted by consensus and refused by SERVICE. pubkey_type checks a signature against a 33-byte key, timelock_note's compressed, which consensus and SERVICE accept with any non-empty signature, so WALLET never builds it.",
+    domain,
+    tapleaf_hashes: Object.fromEntries(Object.entries(h).map(([name, hash]) => [name, bytesToHex(hash)])),
+    merkle_root: bytesToHex(root),
+    tweak: bytesToHex(numberTo32(t)),
+    Q: bytesToHex(Q),
+    cp1: bech32mOf('cp', Q),
+    spends: Object.entries(leaves).map(([name, l]) => {
+      const controlBlock = concat(Uint8Array.of(l.version | parity), NUMS_H, ...paths[name])
+      return {
+        leaf: name,
+        leaf_version: l.version.toString(16),
+        script: bytesToHex(l.script),
+        control_block: bytesToHex(controlBlock),
+        locktime: 0,
+        sequence: 0xffffffff,
+        witness: l.witness.map(bytesToHex),
+        cw1: cw1Of({script: l.script, controlBlock, witness: l.witness}),
+        consensus: 'accepted',
+        expect: l.expect
+      }
+    })
+  }
+}
+
+// What every SERVICE in luds' transcripts advertises and answers with.
+const SPEC_FEES = {base_msat: 1000, ppm: 0}
+const specMintPayRequest = (domain, mintPubkey) => ({
+  tag: 'payRequest',
+  callback: `https://${domain}/lnurlp/mint/cb`,
+  minSendable: 2000,
+  maxSendable: 100000000000,
+  metadata: JSON.stringify([['text/plain', `Mint a note at ${domain}`]]),
+  commentAllowed: 64,
+  lnurlcash: {withdrawLink: `https://${domain}/w`, mintPubkey, fees: SPEC_FEES}
+})
+const specWithdrawInfo = (domain, mintPubkey) => (value, k1, Q) => ({
+  tag: 'withdrawRequest',
+  callback: `https://${domain}/w/cb`,
+  ...(k1 ? {k1} : {}),
+  defaultDescription: '',
+  minWithdrawable: value,
+  maxWithdrawable: value,
+  payLink: `https://${domain}/.well-known/lnurlp/mint`,
+  lnurlcash: {mintPubkey, fees: SPEC_FEES, ...(value ? {c: specCertificate(domain, Q, value).cs1} : {})}
+})
+const specInvoice = (pr, credit) => ({pr, routes: [], lnurlcash: {credit}})
+const specError = reason => ({status: 'ERROR', reason})
+const formOf = pairs => pairs.map(([k, v]) => `${k}=${v}`).join('&')
 
 // A session at one SERVICE, request by request; luds publishes it.
 const lud25Transcripts = (domain, A, bearer) => {
@@ -746,45 +874,61 @@ const lud25Transcripts = (domain, A, bearer) => {
     const {Q, ck1} = keyPathSpendOf(sk, domain)
     return {Q: bytesToHex(Q), cp1: bech32mOf('cp', Q), ck1}
   }
-  const [B, C, D, U] = ['B', 'C', 'D', 'unknown'].map(keyNote)
+  const [B, C, D, E, F, G, H, I, U] = ['B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'unknown'].map(keyNote)
   const preimage = bytesToHex(bearer.preimage)
+  const h = bytesToHex(bearer.h)
   const bearerQ = bytesToHex(bearer.Q)
+  const bearerCw1 = cw1Of({script: bearer.leaf, controlBlock: bearer.controlBlock, witness: [bearer.preimage]})
   const payLink = `https://${domain}/.well-known/lnurlp/mint`
   const W = `https://${domain}/w`
   const CB_ = `https://${domain}/w/cb`
+  const MINT_CB = `https://${domain}/lnurlp/mint/cb`
   const cs = (Q, value) => specCertificate(domain, Q, value).cs1
-  const withdrawInfoOf = (value, k1, Q) => ({
-    tag: 'withdrawRequest',
-    callback: CB_,
-    ...(k1 ? {k1} : {}),
-    defaultDescription: '',
-    minWithdrawable: value,
-    maxWithdrawable: value,
-    payLink,
-    mintPubkey: MINT_PUBKEY,
-    ...(value ? {c: cs(Q, value)} : {})
-  })
-  const ok = (c, c2) => ({status: 'OK', ...(c ? {c} : {}), ...(c2 ? {c2} : {})})
-  const melted = {status: 'OK', verify: '<verify>'}
+  const info = specWithdrawInfo(domain, MINT_PUBKEY)
+  const post = (pairs, response) => ({request: `POST ${CB_}`, body: formOf(pairs), response})
+  const swapped = (...outs) => ({status: 'OK', c: outs.map(([note, value]) => cs(note.Q, value))})
+  const melted = verify => ({status: 'OK', verify})
+  const any = specError('<reason>')
   return {
-    description: `In order, at a SERVICE on ${domain} with Mint fees: 1000,0, whose bearer note holds 10000000 msat. Certificates are by the certificates key at t = ${CERT_T}; <pr> is any BOLT-11 invoice for the note's value, <verify> the unguessable verify URL its melt returns and <preimage> the preimage of <pr>; an event step marks something that happens outside the requests. Key-path notes are A (key_path_spend's) and B, C, D, unknown, each with sk sha256("LUD-25 transcript note <name>").`,
+    description: `In order, at a SERVICE on ${domain} with fees {"base_msat": 1000, "ppm": 0} and no notes yet, which mints the bearer note. Certificates are by the certificates key at t = ${CERT_T}; <mint pr> is the mint invoice, <pr> any BOLT-11 invoice for the note's value or without an amount, <verify> and <verify 2> the unguessable verify URLs of the two melts of <pr>, and <preimage> the preimage of <pr>; <reason> is any reason; a POST step lists its form-encoded body; an event step marks something that happens outside the requests. Key-path notes are A (key_path_spend's) and B to I and unknown, each with sk sha256("LUD-25 transcript note <name>").`,
     steps: [
-      {request: `GET ${payLink}`, response: {tag: 'payRequest', callback: `https://${domain}/lnurlp/mint/cb`, minSendable: 2000, maxSendable: 100000000000, metadata: '[["text/plain","Mint fees: 1000,0"]]', withdrawLink: W, commentAllowed: 64, mintPubkey: MINT_PUBKEY}},
-      {request: `GET ${W}?k1=${preimage}`, response: withdrawInfoOf(10_000_000, preimage, bearerQ)},
-      {request: `GET ${W}?p=${U.cp1}`, response: {status: 'ERROR', reason: 'unknown note'}},
-      {request: `GET ${CB_}?k1=${preimage}&p1=${A.cp1}`, response: ok(cs(A.Q, 10_000_000))},
-      {request: `GET ${CB_}?k1=${preimage}&p1=${A.cp1}`, response: ok(cs(A.Q, 10_000_000))},
-      {request: `GET ${CB_}?k1=${A.ck1}&amount=4000000&p1=${B.cp1}&p2=${C.cp1}`, response: ok(cs(B.Q, 4_000_000), cs(C.Q, 5_999_000))},
-      {request: `GET ${CB_}?k1=${B.ck1}&k1=${C.ck1}&p1=${D.cp1}`, response: ok(cs(D.Q, 10_000_000))},
-      {request: `GET ${CB_}?k1=${D.ck1}&pr=<pr>`, response: melted},
-      {request: `GET ${W}?k1=${D.ck1}`, response: withdrawInfoOf(0, D.ck1, D.Q)},
-      {request: `GET ${CB_}?k1=${D.ck1}&p1=${U.cp1}`, response: {status: 'ERROR', reason: 'pending'}},
+      {request: `GET ${payLink}`, response: specMintPayRequest(domain, MINT_PUBKEY)},
+      {request: `GET ${MINT_CB}?amount=10001000&comment=${h}`, response: specInvoice('<mint pr>', 10_000_000)},
+      {request: `GET ${W}?p=${h}`, response: info(0)},
+      {request: `GET ${MINT_CB}?amount=10001000&comment=${h}`, response: specInvoice('<mint pr>', 10_000_000)},
+      {request: `GET ${MINT_CB}?amount=20001000&comment=${h}`, response: specError('pending')},
+      {event: '<mint pr> is paid'},
+      {request: `GET ${W}?p=${h}`, response: info(10_000_000, null, bearerQ)},
+      {request: `GET ${MINT_CB}?amount=10001000&comment=${bech32mOf('cp', bearer.Q)}`, response: specError('already in use')},
+      {request: `GET ${W}?k1=${preimage}`, response: info(10_000_000, preimage, bearerQ)},
+      {request: `GET ${W}?p=${U.cp1}`, response: specError('unknown note')},
+      {request: `GET ${CB_}?k1=${preimage}&p=${A.cp1}`, response: any},
+      post([['k1', preimage], ['k1', bearerCw1], ['p', A.cp1]], any),
+      post([['k1', preimage], ['p', A.cp1]], swapped([A, 10_000_000])),
+      post([['k1', preimage], ['p', A.cp1]], swapped([A, 10_000_000])),
+      post([['k1', A.ck1], ['p', B.cp1], ['amount', 4000000], ['p', C.cp1], ['amount', 6000000]], any),
+      post([['k1', A.ck1], ['p', B.cp1], ['amount', 4000000], ['p', C.cp1]], swapped([B, 4_000_000], [C, 6_000_000])),
+      post(
+        [['k1', B.ck1], ['k1', C.ck1], ['p', E.cp1], ['amount', 3000000], ['p', F.cp1], ['amount', 2000000], ['p', G.cp1]],
+        swapped([E, 3_000_000], [F, 2_000_000], [G, 5_000_000])
+      ),
+      post([['k1', B.ck1], ['k1', C.ck1], ['p', F.cp1], ['amount', 2000000], ['p', E.cp1], ['amount', 3000000], ['p', G.cp1]], specError('already in use')),
+      post([['k1', E.ck1], ['k1', F.ck1], ['k1', G.ck1], ['p', H.cp1], ['amount', 6000000], ['p', I.cp1]], swapped([H, 6_000_000], [I, 4_000_000])),
+      post([['k1', H.ck1], ['k1', I.ck1], ['p', D.cp1]], swapped([D, 10_000_000])),
+      post([['k1', D.ck1], ['pr', '<pr>']], any),
+      {request: `GET ${CB_}?k1=${D.ck1}&pr=<pr>`, response: melted('<verify>')},
+      {request: `GET ${W}?k1=${D.ck1}`, response: info(0, D.ck1)},
+      post([['k1', D.ck1], ['p', U.cp1]], specError('pending')),
       {request: 'GET <verify>', response: {status: 'OK', settled: false, preimage: null, pr: '<pr>'}},
+      {event: 'the payment fails'},
+      {request: 'GET <verify>', response: any},
+      {request: `GET ${W}?p=${D.cp1}`, response: info(10_000_000, null, D.Q)},
+      {request: `GET ${CB_}?k1=${D.ck1}&pr=<pr>`, response: melted('<verify 2>')},
       {event: 'the payment settles'},
-      {request: 'GET <verify>', response: {status: 'OK', settled: true, preimage: '<preimage>', pr: '<pr>'}},
-      {request: `GET ${CB_}?k1=${D.ck1}&pr=<pr>`, response: melted},
-      {request: `GET ${W}?k1=${D.ck1}`, response: withdrawInfoOf(0, D.ck1, D.Q)},
-      {request: `GET ${CB_}?k1=${D.ck1}&p1=${U.cp1}`, response: {status: 'ERROR', reason: 'already in use'}}
+      {request: 'GET <verify 2>', response: {status: 'OK', settled: true, preimage: '<preimage>', pr: '<pr>'}},
+      {request: `GET ${CB_}?k1=${D.ck1}&pr=<pr>`, response: melted('<verify 2>')},
+      {request: `GET ${W}?k1=${D.ck1}`, response: info(0, D.ck1)},
+      post([['k1', D.ck1], ['p', U.cp1]], specError('already in use'))
     ]
   }
 }
@@ -796,6 +940,7 @@ const lud25Vectors = () => {
   const spend = keyPathSpendVectorOf(SPEC_SPEND_KEY, domain)
   const note = bearerNoteOf(hexToBytes('000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'))
   const bearerCertificate = specCertificate(domain, bytesToHex(note.Q), 1000)
+  const certificateCases = [specCertificate(domain, spend.Q, 1000), specCertificate(domain, spend.Q, 21000000)]
   return {
     description: `LUD-25's own test vectors (lnurl/luds ${LUDS_COMMIT}, 25-vectors.json), rebuilt from the primitives in the same shape.`,
     key_path_spend: {
@@ -809,7 +954,13 @@ const lud25Vectors = () => {
       mintPubkey: bytesToHex(secp256k1.getPublicKey(SPEC_MINT_KEY, true)),
       Q: spend.Q,
       domain,
-      cases: [specCertificate(domain, spend.Q, 1000), specCertificate(domain, spend.Q, 21000000)]
+      cases: certificateCases,
+      hrp: Object.fromEntries(LUD25_HRP_CASES.map(hrp => [hrp, amountOfHrp(hrp)])),
+      same_as_first: bech32mOf('cs10000p', concat(hexToBytes(certificateCases[0].signature), u32be(CERT_T))),
+      refused: bech32mOf(
+        `cs${amountSuffix(1000)}`,
+        concat(hexToBytes(certificateCases[0].signature).slice(0, 64), Uint8Array.of(4), u32be(CERT_T))
+      )
     },
     bearer_note: {
       description: 'A bearer note: both short forms, its full cw1, and a cs1 from the certificates SERVICE key.',
@@ -824,9 +975,11 @@ const lud25Vectors = () => {
       cp1: bech32mOf('cp', note.Q),
       cw1: cw1Of({script: note.leaf, controlBlock: note.controlBlock, witness: [note.preimage]}),
       certificate: bearerCertificate,
-      note_url: `lnurlw://${domain}/w?k1=${bytesToHex(note.preimage)}&c=${bearerCertificate.cs1}`
+      note_url: `lnurlw://${domain}/w?k1=${bytesToHex(note.preimage)}&c=${bearerCertificate.cs1}`,
+      claims: lud25BearerClaims(note)
     },
     timelock_note: lud25TimelockNote(domain),
+    script_tree: lud25ScriptTree(domain),
     domains: {description: 'withdrawLink to domain.', cases: lud25DomainCases()},
     fees: lud25Fees(),
     transcripts: lud25Transcripts(domain, spend, note)
@@ -935,11 +1088,11 @@ const lud26Derivation = (seed, host, accounts) => {
 const lud26Vectors = () => {
   const derivation = [
     lud26Derivation(BIP32_SEED_1, 'mint.example', [
-      [0, {wallet: [0, 1, 2, 5], change: [0, 1], shares: [[0, [0, 1, 2]], [1, [0]]]}],
+      [0, {wallet: [0, 2], change: [0], shares: [[0, [0, 1]], [1, [0]]]}],
       [1, {wallet: [0], change: [0], shares: [[0, [0]]]}]
     ]),
     lud26Derivation(BIP32_SEED_2, 'cash.example.com', [
-      [0, {wallet: [0, 1, 2], change: [0], shares: [[0, [0, 1]], [1, [0]]]}]
+      [0, {wallet: [0, 1], change: [0], shares: [[0, [0, 1]], [1, [0]]]}]
     ])
   ]
 
@@ -954,13 +1107,57 @@ const lud26Vectors = () => {
   const {domain} = derivation[1]
   const [oldShare, newShare] = derivation[1].accounts[0].shareable
   const username = 'alice'
-  const proof = (action, cx1, signer) => {
-    const message = addressProofMessageOf(action, domain, username, cx1)
+  const proof = (action, cx1, signer, at = domain, name = username) => {
+    const message = addressProofMessageOf(action, at, name, cx1)
     return {
+      tag: addressProofTagOf(action),
       message,
-      digest: bytesToHex(sha256(utf8ToBytes(message))),
-      sig: bytesToHex(signShare(hexToBytes(signer.p), message))
+      digest: bytesToHex(addressProofDigestOf(action, message)),
+      sig: bytesToHex(signShare(hexToBytes(signer.p), action, message))
     }
+  }
+
+  // Two registers SERVICE refuses, at derivation[0]'s domain, each with a
+  // cx1 registered nowhere: a username outside a-z0-9-_. whose proof
+  // verifies, and a sig over derivation[1]'s domain.
+  const [eveShare, otherShare] = derivation[0].accounts[0].shareable
+  const refusedDomain = derivation[0].domain
+  const refusedUsername = (() => {
+    const {tag, message, digest, sig} = proof('register', eveShare.cx1, eveShare, refusedDomain, 'eve+label')
+    return {tag, username: 'eve+label', domain: refusedDomain, cx1: eveShare.cx1, message, digest, sig, error: true}
+  })()
+  const refusedSig = (() => {
+    const {tag, message, digest} = proof('register', otherShare.cx1, otherShare, refusedDomain, 'eve')
+    const signed = proof('register', otherShare.cx1, otherShare, domain, 'eve')
+    return {
+      tag,
+      username: 'eve',
+      domain: refusedDomain,
+      cx1: otherShare.cx1,
+      message,
+      digest,
+      signed_message: signed.message,
+      signed_digest: signed.digest,
+      sig: signed.sig,
+      error: true
+    }
+  })()
+
+  const registration = {
+    description:
+      "Proofs for username alice at derivation[1]'s domain, in order: register against account 0 share 0's cx1, update to share 1's cx1 (sig by the key on file, newsig by the new cx1's key over the register message), then unregister with share 1's key, now on file. Each digest is BIP-340's tagged_hash(tag, message), signed BIP-340 with an all-zero aux_rand by the share's own key p and verified against x(P) of the signing share's cx1. The two refused registers are unrelated to those and to each other: both are sent to derivation[0]'s domain, each against a cx1 registered nowhere, account 0's share 0 and share 1 (error true: any reason). refused_username names eve+label with a proof that verifies: the SERVICE refuses it, without stripping the +label, since a username is a-z0-9-_. only. refused_sig names eve with a sig by the cx1's own key over signed_message, the register message for derivation[1]'s domain: it does not verify against message, the one this SERVICE builds from its own domain.",
+    username,
+    domain,
+    cx1: oldShare.cx1,
+    new_cx1: newShare.cx1,
+    register: proof('register', oldShare.cx1, oldShare),
+    update: {
+      sig: proof('update', newShare.cx1, oldShare),
+      newsig: proof('register', newShare.cx1, newShare)
+    },
+    unregister: proof('unregister', null, newShare),
+    refused_username: refusedUsername,
+    refused_sig: refusedSig
   }
 
   return {
@@ -974,19 +1171,70 @@ const lud26Vectors = () => {
       signing_sk: bytesToHex(signingSk),
       ...keyPathSpendVectorOf(sk, derivation[0].domain)
     },
-    registration: {
-      description: "Proofs for username alice at derivation[1]'s domain: register account 0 share 0's cx1, update to share 1's cx1 (sig by the key on file, newsig by the new cx1's key over the register message), then unregister with share 1's key.",
-      username,
-      domain,
-      cx1: oldShare.cx1,
-      new_cx1: newShare.cx1,
-      register: proof('register', oldShare.cx1, oldShare),
-      update: {
-        sig: proof('update', newShare.cx1, oldShare),
-        newsig: proof('register', newShare.cx1, newShare)
+    registration,
+    transcripts: lud26Transcripts(registration, derivation[1].accounts[0].shareable)
+  }
+}
+
+// alice at derivation[1]'s domain, start to finish (luds 8d6754c): the
+// address fee, a payment and an internal transfer landing on share notes 0
+// and 1, an update, a refused mint comment naming the new share's next key,
+// and unregistering.
+const LUD26_ADDRESS_FEE_MSAT = 21000
+const lud26Transcripts = (r, [share0, share1]) => {
+  const {domain} = r
+  const MINT_PUBKEY = bytesToHex(secp256k1.getPublicKey(SPEC_MINT_KEY, true))
+  const info = specWithdrawInfo(domain, MINT_PUBKEY)
+  const address = `https://${domain}/.well-known/lnurlp/${r.username}`
+  const check = `https://${domain}/.well-known/lnurlp/mint?cx1=${r.cx1}`
+  const bearer = bearerNoteOf(hexToBytes('000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'))
+  const register = {request: `POST ${address}`, body: formOf([['cx1', r.cx1], ['sig', r.register.sig]])}
+  const update = {
+    request: `PUT ${address}`,
+    body: formOf([['cx1', r.new_cx1], ['sig', r.update.sig.sig], ['newsig', r.update.newsig.sig]]),
+    response: {status: 'OK'}
+  }
+  const unregister = {request: `DELETE ${address}`, body: formOf([['sig', r.unregister.sig]])}
+  const identifier = `${r.username}@${domain}`
+  return {
+    description: `In order, at a SERVICE on ${domain} with the LUD-25 certificates key and fees {"base_msat": 1000, "ppm": 0} and an address fee of ${LUD26_ADDRESS_FEE_MSAT} msat, where LUD-25's bearer note holds 5000000 msat: alice registers derivation[1]'s account 0 share 0 with registration's proofs, receives a payment and an internal transfer at share notes 0 and 1, moves to share 1, where a mint comment naming the share's next key is refused, and unregisters. Certificates are at t = ${CERT_T}; <fee pr> is the address-fee invoice and <pay pr> the invoice for a payment to alice; a POST, PUT or DELETE step lists its form-encoded body; an event step marks something that happens outside the requests.`,
+    steps: [
+      {request: `GET https://${domain}/.well-known/lnurlp/mint`, response: specMintPayRequest(domain, MINT_PUBKEY)},
+      {request: `GET ${check}`, response: specError('unknown cx1')},
+      {...register, response: {status: 'OK', pr: '<fee pr>'}},
+      {request: `GET ${address}`, response: specError('unknown user')},
+      {...register, response: {status: 'OK', pr: '<fee pr>'}},
+      {request: `GET ${check}`, response: {status: 'OK', username: r.username}},
+      {request: `POST ${address}`, body: formOf([['cx1', r.new_cx1], ['sig', r.update.newsig.sig]]), response: specError('already registered')},
+      {event: '<fee pr> is paid'},
+      {
+        request: `GET ${address}`,
+        response: {
+          tag: 'payRequest',
+          callback: `https://${domain}/lnurlp/${r.username}/cb`,
+          minSendable: 2000,
+          maxSendable: 100000000000,
+          metadata: JSON.stringify([['text/plain', `Pay ${identifier}`], ['text/identifier', identifier]]),
+          lnurlcash: {withdrawLink: `https://${domain}/w`, mintPubkey: MINT_PUBKEY, fees: SPEC_FEES}
+        }
       },
-      unregister: proof('unregister', null, newShare)
-    }
+      {request: `GET https://${domain}/lnurlp/${r.username}/cb?amount=10001000`, response: specInvoice('<pay pr>', 10_000_000)},
+      {event: '<pay pr> is paid'},
+      {request: `GET https://${domain}/w?p=${share0.notes[0].cp1}`, response: info(10_000_000, null, share0.notes[0].Q)},
+      {
+        request: `POST https://${domain}/lnurlp/${r.username}/cb`,
+        body: formOf([['amount', 5000000], ['k1', bytesToHex(bearer.preimage)]]),
+        response: {status: 'OK'}
+      },
+      {request: `GET https://${domain}/w?p=${share0.notes[1].cp1}`, response: info(5_000_000, null, share0.notes[1].Q)},
+      update,
+      update,
+      {request: `GET https://${domain}/lnurlp/mint/cb?amount=10001000&comment=${share1.notes[0].cp1}`, response: specError('<reason>')},
+      {request: `GET ${check}`, response: specError('cx1 already used')},
+      {...unregister, response: {status: 'OK'}},
+      {...unregister, response: specError('unknown user')},
+      {...register, response: specError('cx1 already used')}
+    ]
   }
 }
 
@@ -1086,11 +1334,12 @@ const addressProof = ({action, username, domain = firstBranch.domain, cx1 = null
     domain,
     username,
     cx1,
+    tag: addressProofTagOf(action),
     message,
-    digest: bytesToHex(sha256(utf8ToBytes(message))),
+    digest: bytesToHex(addressProofDigestOf(action, message)),
     signerCx1: signer.cx1,
     signerPubkey: signer.sharePubkey.slice(2),
-    signature: bytesToHex(signShare(hexToBytes(signer.sharePrivateKey), message))
+    signature: bytesToHex(signShare(hexToBytes(signer.sharePrivateKey), action, message))
   }
 }
 
@@ -1100,8 +1349,7 @@ const part2AddressProofs = [
   addressProof({action: 'register', username: 'alice', cx1: secondShare.cx1, signer: secondShare, role: 'newsig'}),
   addressProof({action: 'unregister', username: 'alice', signer: secondShare}),
   addressProof({action: 'register', username: 'bob', cx1: firstShare.cx1, signer: firstShare}),
-  addressProof({action: 'register', username: 'alice', domain: 'moneyer.dev', cx1: firstShare.cx1, signer: firstShare}),
-  addressProof({action: 'register', username: 'Alice', cx1: firstShare.cx1, signer: firstShare})
+  addressProof({action: 'register', username: 'alice', domain: 'moneyer.dev', cx1: firstShare.cx1, signer: firstShare})
 ]
 
 const legacyCx1Bytes = hexToBytes(legacyBranch(MNEMONIC_A, 'mint.example').branchPubkey)
@@ -1109,7 +1357,7 @@ const legacyCx1Bytes = hexToBytes(legacyBranch(MNEMONIC_A, 'mint.example').branc
 const part2 = {
   version: VERSION,
   spec: SPEC,
-  description: `LUD-26 key-path notes (lnurl/luds ${LUDS_COMMIT}). Every branch is a BIP39 seed (no passphrase) at one host. domain is the host's lowercase name without its port; cashHashingKey is the private key at m/139'/0, domainIndices the four raw uint32 read big-endian from HMAC-SHA256(cashHashingKey, utf8(domain)), used as BIP-32 indices exactly as they fall, and serviceRoot S = m/139'/d1/d2/d3/d4 as privateKey||chainCode hex. Below S everything is plain BIP-32: account a's wallet notes at S/a'/0/i, its change at S/a'/1/i, and share n at S/a'/2/n', exported as cx1 = bech32m("cx", chainCode || P compressed), 65 bytes; share notes S/a'/2/n'/i equal CKDpub from the cx1 alone. A note's noteSecretKey is the BIP-32 private key at its path, notePubkeyCompressed its point, and notePubkey = Q = x(point), with no BIP-86 tweak. sighash is the BIP-341 key-path sighash of input 0 of the canonical spend transaction for domain, keyPathSignature BIP-340 with an all-zero aux_rand (the signer negates the key for an odd-y point), ck1 = bech32m("ck", Q || signature). certificates are recoverable ECDSA by the mint key over sha256(sha256("Lightning Signed Message:" || "LNURLcash:<domain>:<amount_msat>:<hex(Q)>:<t>")), the cs1 payload r || s || recovery-id || u32 t (69 bytes), HRP "cs" plus the BOLT-11 amount. addressProofs are BIP-340 (all-zero aux_rand) by the share's own key over sha256 of "LNURLcash:register:<domain>:<username>:<cx1>", "LNURLcash:update:<domain>:<username>:<new cx1>" (by the key on file) or "LNURLcash:unregister:<domain>:<username>", the username lowercased; a PUT carries an update sig and a register newsig by the new share. legacy records the superseded tweak schemes, for sweeping only.`,
+  description: `LUD-26 key-path notes (lnurl/luds ${LUDS_COMMIT}). Every branch is a BIP39 seed (no passphrase) at one host. domain is the host's lowercase name without its port; cashHashingKey is the private key at m/139'/0, domainIndices the four raw uint32 read big-endian from HMAC-SHA256(cashHashingKey, utf8(domain)), used as BIP-32 indices exactly as they fall, and serviceRoot S = m/139'/d1/d2/d3/d4 as privateKey||chainCode hex. Below S everything is plain BIP-32: account a's wallet notes at S/a'/0/i, its change at S/a'/1/i, and share n at S/a'/2/n', exported as cx1 = bech32m("cx", chainCode || P compressed), 65 bytes; share notes S/a'/2/n'/i equal CKDpub from the cx1 alone. A note's noteSecretKey is the BIP-32 private key at its path, notePubkeyCompressed its point, and notePubkey = Q = x(point), with no BIP-86 tweak. sighash is the BIP-341 key-path sighash of input 0 of the canonical spend transaction for domain, keyPathSignature BIP-340 with an all-zero aux_rand (the signer negates the key for an odd-y point), ck1 = bech32m("ck", Q || signature). certificates are recoverable ECDSA by the mint key over sha256(sha256("Lightning Signed Message:" || "LNURLcash:<domain>:<amount_msat>:<hex(Q)>:<t>")), the cs1 payload r || s || recovery-id || u32 t (69 bytes), HRP "cs" plus the BOLT-11 amount. addressProofs are BIP-340 (all-zero aux_rand) by the share's own key over BIP-340's tagged_hash("LNURLcash/register", "<domain>:<username>:<cx1>"), tagged_hash("LNURLcash/update", "<domain>:<username>:<new cx1>") (by the key on file) or tagged_hash("LNURLcash/unregister", "<domain>:<username>"), the username lowercased; a PUT carries an update sig and a register newsig by the new share. legacy records the superseded tweak schemes, for sweeping only.`,
   conventions: {
     serviceRoot: "m/139'/d1/d2/d3/d4",
     hashingKey: "m/139'/0",
@@ -1126,12 +1374,12 @@ const part2 = {
     keyPathSignature: 'BIP-340 Schnorr, 64 bytes, all-zero aux_rand, so a ck1 is a deterministic function of the key and the domain',
     ck1Payload: '32-byte x-only public key || 64-byte Schnorr signature',
     addressProofMessages: {
-      register: 'LNURLcash:register:<domain>:<username>:<cx1>',
-      update: 'LNURLcash:update:<domain>:<username>:<new cx1>',
-      unregister: 'LNURLcash:unregister:<domain>:<username>'
+      register: 'tagged_hash("LNURLcash/register", <domain>:<username>:<cx1>)',
+      update: 'tagged_hash("LNURLcash/update", <domain>:<username>:<new cx1>)',
+      unregister: 'tagged_hash("LNURLcash/unregister", <domain>:<username>)'
     },
     addressProofSigner: "the share's own key p at S/a'/2/n', verified against x(P) of the cx1 being registered, or of the one on file",
-    addressProofEncoding: 'UTF-8, username lowercased, sha256-hashed to 32 bytes, BIP-340 with an all-zero aux_rand',
+    addressProofEncoding: "UTF-8, username and cx1 lowercased, BIP-340's tagged_hash with the action's tag, BIP-340 with an all-zero aux_rand",
     certificateMessage: 'LNURLcash:<domain>:<amount_msat>:<hex(Q)>:<t>',
     certificateHrp: 'cs || BOLT11_amount_suffix(amount_msat)',
     cs1Payload: 'r || s || recovery-id || u32 t (big-endian), 69 bytes, recovery-id 0 to 3, t the Unix time of signing in seconds'
@@ -1456,9 +1704,9 @@ const noteUrl = {
 
 const meta = entries => JSON.stringify(entries)
 
-// The normative formula, straight from the LUD-25 text:
-//   note value = amount - base_fee_msat - amount * fee_percent_ppm / 1_000_000
-// floored, since msat are integers, and never negative.
+// The normative formula, straight from the LUD-25 text (luds 67fbf61):
+//   credit = amount - base_msat - floor(amount * ppm / 1_000_000)
+// in whole millisatoshis, refused as "insufficient value" below 1000 msat.
 //
 // The proportional term is split rather than computed as (g * ppm) / 1e6,
 // because that product overflows 64-bit unsigned at realistic amounts: 21M
@@ -1470,23 +1718,17 @@ const meta = entries => JSON.stringify(entries)
 const proportional = (g, ppm) =>
   Math.floor(g / 1e6) * ppm + Math.floor(((g % 1e6) * ppm) / 1e6)
 
-// The credit is rounded down to whole satoshis (luds fd80cdd).
-const applyFee = (g, f) => {
-  const net = g - f.baseFeeMsat - proportional(g, f.feePpm)
-  return net <= 0 ? 0 : Math.floor(net / 1000) * 1000
-}
+const applyFee = (g, f) => g - f.baseFeeMsat - proportional(g, f.feePpm)
 
-// The inverse: the SMALLEST gross amount that nets at least `net` after the fee.
+// The inverse: the SMALLEST gross amount that credits at least `net`.
 //
-// applyFee is non-decreasing in gross (before rounding it grows by 0 or 1
-// per msat, since ppm < 1_000_000, and rounding down keeps it monotone), so
-// the minimal such gross exists and binary search finds it exactly. The
-// obvious alternative - estimate linearly, then walk one msat at a time -
-// is what the reference wallet does, and it is both unbounded and wrong at
-// the edge: for a 99.9999% fee the walk is around a million steps, so any
-// sane guard trips and returns a non-minimal answer. A SERVICE can advertise
-// such a fee, so the walk is a hostile-input hazard as well as an accuracy
-// one. Binary search has neither problem.
+// applyFee is non-decreasing in gross and grows by 0 or 1 per msat, since
+// ppm < 1_000_000, so the minimal such gross exists, credits exactly net,
+// and binary search finds it. The obvious alternative - estimate linearly,
+// then walk one msat at a time - is unbounded at the edge: for a 99.9999%
+// fee the walk is around a million steps, so any sane guard trips and
+// returns a non-minimal answer. A SERVICE can advertise such a fee, so the
+// walk is a hostile-input hazard as well as an accuracy one.
 const grossUpFee = (net, f) => {
   if (net <= 0) return 0
   let hi = net + f.baseFeeMsat
@@ -1506,176 +1748,67 @@ const FEE_FLAT = {baseFeeMsat: 2000, feePpm: 0}
 const FEE_TINY = {baseFeeMsat: 0, feePpm: 1}
 const FEE_PCT = {baseFeeMsat: 0, feePpm: 10000}
 const FEE_HOSTILE = {baseFeeMsat: 0, feePpm: 999999}
-// the whole-sat trap: a gross where msat-exact and round-to-sat fees differ
+// where a credit rounded to whole satoshis and a whole-msat one differ
 const FEE_SAT_TRAP = {baseFeeMsat: 1000, feePpm: 1000}
 
-const applyCase = (grossMsat, fee, why) => ({
-  grossMsat,
-  fee,
-  expect: applyFee(grossMsat, fee),
-  why
-})
+const MIN_CREDIT_MSAT = 1000
+const applyCase = (grossMsat, fee, why) => {
+  const credit = applyFee(grossMsat, fee)
+  return {grossMsat, fee, ...(credit < MIN_CREDIT_MSAT ? {error: 'insufficient value'} : {expect: credit}), ...(why ? {why} : {})}
+}
 
 const grossUpCase = (netMsat, fee, why) => ({
   netMsat,
   fee,
   expect: grossUpFee(netMsat, fee),
-  why
+  ...(why ? {why} : {})
 })
-
-// A parse expectation: the mint fee and the LUD-26 address fee, null when
-// none is advertised.
-const parsedFee = (fee, addressFeeMsat = null) => ({...fee, addressFeeMsat})
 
 const fees = {
   version: VERSION,
   spec: SPEC,
   description:
-    'Optional mint fees (LUD-25) and the address fee (LUD-26). A SERVICE advertises what it withholds on minting with a "Mint fees: <base_fee_msat>,<fee_ppm>" token anywhere in its text/plain metadata entry, so a WALLET can warn the payer that the note it ends up holding is worth less than the invoice it paid. The values are plain base-10 integers separated by commas and end at whitespace or the end of the entry; "Mint fees:" may be followed by spaces. A third value is LUD-26\'s address fee per Lightning Address registration (addressFeeMsat; null when absent or unparseable, which a WALLET reads as free and so refuses any registration invoice). A SERVICE without the token is fee-free; a token whose first two values do not parse is a fee the WALLET does not know (expect null, unknown: true), and it relies on maxWithdrawable alone.',
+    'Mint fees (LUD-25, luds 3751008 to 67fbf61). A SERVICE MUST advertise lnurlcash.fees = {"base_msat": integer, "ppm": integer} in its mint payRequest and its withdrawRequest, the same in both, and quotes with every mint invoice lnurlcash.credit, what the note will be worth: at least what fees give, never less. Value pays only on its way in: swaps are free, and a melt pays exactly the note\'s value. parse reads a response\'s lnurlcash object as a WALLET does, to {baseFeeMsat, feePpm} or null where fees is missing or not two non-negative safe integers, ppm under a million; there is no metadata token any more.',
   formula: {
-    apply: 'max(0, gross - base_fee_msat - floor(gross * fee_ppm / 1_000_000)), rounded down to whole satoshis (luds fd80cdd)',
-    grossUp: 'the smallest gross for which apply(gross) >= net; equal to net when net is whole satoshis',
-    baseFee: 'base_fee_msat MUST be a multiple of 1000; an advertisement whose base is not is unknown',
+    apply: 'gross - base_msat - floor(gross * ppm / 1_000_000), in whole millisatoshis; refused as "insufficient value" below 1000 msat (luds 67fbf61)',
+    grossUp: 'the smallest gross for which apply(gross) >= net, which credits exactly net',
+    quote: "SERVICE MAY quote a credit above apply(gross), never below; the quote is what the note is worth",
     overflowWarning:
       'compute the proportional term as floor(gross/1e6)*ppm + floor((gross%1e6)*ppm/1e6). A direct gross*ppm overflows 64-bit unsigned at realistic amounts (2.1e15 msat is 21M BTC; times 999999 ppm is ~2.1e21, past the 1.8e19 limit).',
     minimality:
       'grossUp must return the exact minimum. A linear estimate followed by a one-msat walk is unbounded for a near-100% fee - about a million steps at 999999 ppm - so any guard on that walk yields a non-minimal answer on input a hostile SERVICE can choose. Use binary search: apply is non-decreasing with steps of 0 or 1.'
   },
   parse: [
+    {lnurlcash: {fees: {base_msat: 1000, ppm: 2000}}, expect: FEE_A},
+    {lnurlcash: {fees: {base_msat: 0, ppm: 0}}, expect: FEE_FREE, why: 'an explicit zero fee: minting is free'},
+    {lnurlcash: {fees: {base_msat: 500, ppm: 0}}, expect: {baseFeeMsat: 500, feePpm: 0}, why: 'a base fee in whole millisatoshis (luds 67fbf61); it no longer has to be whole satoshis'},
+    {lnurlcash: {fees: {base_msat: 1000, ppm: 2000, flat_msat: 5}}, expect: FEE_A, why: 'a WALLET ignores keys it does not know'},
+    {lnurlcash: {withdrawLink: 'https://mint.example/w'}, expect: null, why: 'no fees: a SERVICE MUST advertise them'},
+    {lnurlcash: {fees: null}, expect: null},
+    {lnurlcash: {fees: {base_msat: 1000}}, expect: null, why: 'both components are required'},
+    {lnurlcash: {fees: {base_msat: '1000', ppm: 2000}}, expect: null, why: 'numbers, not strings'},
+    {lnurlcash: {fees: {base_msat: 1000.5, ppm: 2000}}, expect: null, why: 'whole millisatoshis'},
+    {lnurlcash: {fees: {base_msat: -1, ppm: 2000}}, expect: null, why: 'negative components are not a valid advertisement'},
     {
-      metadata: meta([['text/plain', 'a mint'], ['text/plain', 'Mint fees: 1000,2000']]),
-      expect: parsedFee(FEE_A)
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees:1000,2000']]),
-      expect: parsedFee(FEE_A),
-      why: 'whitespace after the colon is optional'
-    },
-    {
-      metadata: meta([['text/plain', 'a mint. Mint fees: 1000,2000 and a description']]),
-      expect: parsedFee(FEE_A),
-      why: 'the token is found anywhere in the entry, and its values end at whitespace (luds 92e430f)'
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 1000 , 2000 ']]),
+      lnurlcash: {fees: {base_msat: 0, ppm: 1000000}},
       expect: null,
-      unknown: true,
-      why: 'values end at whitespace, so this is one value: the token is present but does not parse'
+      why: 'a fee of 100% or more can never credit anything, and would make a naive gross-up walk hang'
     },
     {
-      metadata: meta([['text/plain', 'a mint']]),
+      lnurlcash: {fees: {base_msat: 2 ** 53, ppm: 0}},
       expect: null,
-      why: 'no fee entry - read as fee-free'
+      why: 'past 2^53 an integer loses precision in most languages - refuse rather than estimate with a mangled fee'
     },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 0,0']]),
-      expect: null,
-      why: 'an explicit zero fee is identical to no fee; callers should not have to special-case it'
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 0,1000000']]),
-      expect: null,
-      unknown: true,
-      why: 'a fee of 100% or more can never net anything, and would make a naive gross-up walk hang - refuse it as no valid entry'
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 0,2000000']]),
-      expect: null,
-      unknown: true,
-      why: 'above 100%'
-    },
-    {
-      metadata: meta([['text/identifier', 'Mint fees: 1000,2000']]),
-      expect: null,
-      why: 'only text/plain entries carry the fee advertisement'
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: -1,2000']]),
-      expect: null,
-      unknown: true,
-      why: 'negative components are not a valid advertisement'
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 1000']]),
-      expect: null,
-      unknown: true,
-      why: 'both components are required'
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 1000,2000,21000']]),
-      expect: parsedFee(FEE_A, 21000),
-      why: 'a third value is the LUD-26 address fee'
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 0,0,21000']]),
-      expect: parsedFee(FEE_FREE, 21000),
-      why: 'an address fee alone, with no mint fee'
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 0,0,0']]),
-      expect: null,
-      why: 'every value zero is identical to no fee'
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 1000,2000,x']]),
-      expect: parsedFee(FEE_A),
-      why: 'an unparseable third value leaves the mint fee standing and the address fee unadvertised'
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 1000,2000,21000,7']]),
-      expect: parsedFee(FEE_A, 21000),
-      why: 'values after the third are defined by no LUD yet and ignored'
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 1000,2000 Address fee: 21000']]),
-      expect: parsedFee(FEE_A),
-      why: 'the separate "Address fee:" token of luds 92abbb3 was folded into Mint fees in 92e430f and is no longer read'
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 99999999999999999999,2000']]),
-      expect: null,
-      unknown: true,
-      why: 'digits past 2^53 lose integer precision in most languages - refuse rather than estimate with a mangled fee'
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 1000,99999999999999999999']]),
-      expect: null,
-      unknown: true,
-      why: 'the same for the ppm component (a ppm this large fails the 100% rule regardless)'
-    },
-    {metadata: 'not json', expect: null},
-    {metadata: '{}', expect: null, why: 'metadata must be an array'},
-    {metadata: '[]', expect: null},
-    {
-      metadata: meta([['text/plain', 'Mint fees: 2000,0']]),
-      expect: parsedFee({baseFeeMsat: 2000, feePpm: 0})
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 500,0']]),
-      expect: null,
-      unknown: true,
-      why: 'base_fee_msat MUST be a multiple of 1000 (luds fd80cdd): a sub-satoshi base cannot be withheld from a whole-satoshi credit, so the fee is unknown'
-    },
-    {
-      metadata: meta([['text/plain', 'Mint fees: 0,5000']]),
-      expect: parsedFee({baseFeeMsat: 0, feePpm: 5000})
-    },
-    {
-      metadata: meta([
-        ['text/plain', 'Mint fees: 2000,0'],
-        ['text/plain', 'Mint fees: 1000,2000']
-      ]),
-      expect: parsedFee({baseFeeMsat: 2000, feePpm: 0}),
-      why: 'the first valid advertisement wins'
-    }
+    {lnurlcash: null, expect: null, why: 'no lnurlcash object: not a mint'}
   ],
   apply: [
     applyCase(100000, FEE_A),
     applyCase(100000, FEE_FREE),
-    applyCase(1000, FEE_FLAT, 'never negative'),
+    applyCase(1000, FEE_FLAT, 'below 1000 msat: refused before an invoice exists'),
+    applyCase(1999, {baseFeeMsat: 1000, feePpm: 0}, 'credits 999 msat: insufficient value'),
+    applyCase(2000, {baseFeeMsat: 1000, feePpm: 0}, 'credits exactly 1000 msat, the smallest note'),
     applyCase(1001, FEE_TINY, 'the proportional part floors to zero'),
     applyCase(2000000, FEE_TINY),
-    applyCase(0, {baseFeeMsat: 0, feePpm: 1000}),
     applyCase(21000, FEE_PCT),
     applyCase(
       2100000000000000,
@@ -1690,27 +1823,28 @@ const fees = {
     applyCase(
       500000,
       FEE_SAT_TRAP,
-      'nets 498500 msat before rounding, so the note is worth 498000 msat: the credit is rounded down to whole satoshis (luds fd80cdd). An implementation that stays msat-exact mints a note half a sat too large'
+      'credits 498500 msat: whole millisatoshis since luds 67fbf61. An implementation still rounding to whole satoshis, as fd80cdd had it, quotes 498000 and falls below what its fees promise'
     )
   ],
   grossUp: [
     grossUpCase(98800, FEE_A),
     grossUpCase(100000, FEE_FREE),
-    grossUpCase(1, {baseFeeMsat: 1000, feePpm: 0}),
+    grossUpCase(1000, {baseFeeMsat: 1000, feePpm: 0}),
     grossUpCase(10000, FEE_PCT),
     grossUpCase(21000, FEE_A),
     grossUpCase(
-      1,
+      1000,
       FEE_HOSTILE,
       'a 99.9999% fee: the answer is far below the linear estimate, so an estimate-then-walk implementation returns a non-minimal gross unless its guard is around a million steps'
     ),
     grossUpCase(1000000, FEE_HOSTILE),
+    grossUpCase(1501, FEE_SAT_TRAP, 'a net that is no whole satoshi'),
     grossUpCase(0, FEE_A, 'nothing to gross up')
   ],
   grossUpRoundTrip: {
-    note: 'for every fee and net amount below, apply(grossUp(net, fee), fee) must be at least net (exactly net when net is whole satoshis), and apply(grossUp(net, fee) - 1, fee) must be strictly less than net - that is, the result is the true minimum, not merely sufficient',
-    fees: [FEE_FREE, {baseFeeMsat: 1000, feePpm: 0}, {baseFeeMsat: 0, feePpm: 2000}, FEE_A, FEE_HOSTILE, FEE_TINY],
-    netAmountsMsat: [1, 2, 999, 1000, 1001, 21000, 100000, 1000000, 123456789]
+    note: 'for every fee and net amount below, apply(grossUp(net, fee), fee) must be exactly net, and apply(grossUp(net, fee) - 1, fee) strictly less than net - that is, the result is the true minimum, not merely sufficient',
+    fees: [FEE_FREE, {baseFeeMsat: 1000, feePpm: 0}, {baseFeeMsat: 0, feePpm: 2000}, FEE_A, FEE_HOSTILE, FEE_TINY, {baseFeeMsat: 1, feePpm: 0}],
+    netAmountsMsat: [1000, 1001, 1999, 21000, 100000, 1000000, 123456789]
   },
   formatPercent: [
     {ppm: 2000, expect: '0.2'},
@@ -1770,15 +1904,19 @@ const bolt11 = {
 const CB = 'https://mint.example/w/cb'
 const PAY_LINK = 'https://mint.example/.well-known/lnurlp/mint'
 
+// A fourth bearer secret, so a swap's outputs never name an input.
+const K1_D = '0e'.repeat(32)
+
 const callbacks = {
   version: VERSION,
   spec: SPEC,
   description:
-    'The mutating callback. Every operation is a GET on the `callback` from the note\'s own withdrawRequest response. `p1`/`p2` name notes whose secrets the WALLET generates - never the SERVICE - here by a bearer note\'s hex h - so the SERVICE never sees, generates or persists a replacement note\'s spend secret. Query parameter ORDER is not significant; the expected query below is one valid serialisation and implementations should compare parsed parameters, honouring repeats.',
+    "The callback (luds bea9255). A melt is LUD-03's GET: exactly one k1 and a pr, in the query string. A swap is a POST to the callback URL as given, application/x-www-form-urlencoded, its parameters in the body so its spends stay out of the URL: every k1 to burn, a p for every resulting note, and exactly one fewer amount than p, in order - each p but the last is worth its amount, the last the rest. A p names a note whose spend the WALLET generates - here by a bearer note's hex h - so the SERVICE never sees one. A swap with as many p as k1 is a rotate, with fewer a merge, with more a split. Only the order among the k1, among the p and among the amounts matters, not how they interleave; expectBody is one valid serialisation, and implementations should compare parsed parameters, honouring repeats.",
   cases: [
     {
       name: 'melt',
       op: 'melt',
+      method: 'GET',
       callback: CB,
       params: {k1: [K1_A], pr: 'lnbc210n1pjqrstuvwxyz'},
       expectQuery: [['k1', K1_A], ['pr', 'lnbc210n1pjqrstuvwxyz']]
@@ -1786,39 +1924,63 @@ const callbacks = {
     {
       name: 'rotate',
       op: 'rotate',
+      method: 'POST',
       callback: CB,
-      params: {k1: [K1_A], p1: noteId(K1_B)},
-      expectQuery: [['k1', K1_A], ['p1', noteId(K1_B)]]
+      params: {k1: [K1_A], p: [noteId(K1_B)], amountsMsat: []},
+      expectBody: [['k1', K1_A], ['p', noteId(K1_B)]]
     },
     {
       name: 'split one note',
       op: 'split',
+      method: 'POST',
       callback: CB,
-      params: {k1: [K1_A], amountMsat: 5000, p1: noteId(K1_B), p2: noteId(K1_C)},
-      expectQuery: [['k1', K1_A], ['amount', '5000'], ['p1', noteId(K1_B)], ['p2', noteId(K1_C)]]
+      params: {k1: [K1_A], p: [noteId(K1_B), noteId(K1_C)], amountsMsat: [5000]},
+      expectBody: [['k1', K1_A], ['p', noteId(K1_B)], ['amount', '5000'], ['p', noteId(K1_C)]]
+    },
+    {
+      name: 'split one note in three, at whole millisatoshis',
+      op: 'split',
+      method: 'POST',
+      callback: CB,
+      params: {k1: [K1_A], p: [noteId(K1_B), noteId(K1_C), noteId(K1_D)], amountsMsat: [5001, 999]},
+      expectBody: [['k1', K1_A], ['p', noteId(K1_B)], ['amount', '5001'], ['p', noteId(K1_C)], ['amount', '999'], ['p', noteId(K1_D)]],
+      why: 'any number of p; amounts are whole millisatoshis (luds 67fbf61), and only the last p must come to at least 1000 msat'
     },
     {
       name: 'split several notes at once',
       op: 'split',
+      method: 'POST',
       callback: CB,
-      params: {k1: [K1_A, K1_B], amountMsat: 5000, p1: noteId(K1_C), p2: noteId(K1_A)},
-      expectQuery: [['k1', K1_A], ['k1', K1_B], ['amount', '5000'], ['p1', noteId(K1_C)], ['p2', noteId(K1_A)]],
-      why: 'LUD-25 allows one or many k1 on a split - no prior merge required'
+      params: {k1: [K1_A, K1_B], p: [noteId(K1_C), noteId(K1_D), noteId('0d'.repeat(32))], amountsMsat: [5000, 2000]},
+      expectBody: [['k1', K1_A], ['k1', K1_B], ['p', noteId(K1_C)], ['amount', '5000'], ['p', noteId(K1_D)], ['amount', '2000'], ['p', noteId('0d'.repeat(32))]],
+      why: 'one swap burns any number of k1 and mints any number of p - no prior merge required'
     },
     {
       name: 'merge',
       op: 'merge',
+      method: 'POST',
       callback: CB,
-      params: {k1: [K1_A, K1_B, K1_C], p1: noteId(K1_A)},
-      expectQuery: [['k1', K1_A], ['k1', K1_B], ['k1', K1_C], ['p1', noteId(K1_A)]],
+      params: {k1: [K1_A, K1_B, K1_C], p: [noteId(K1_D)], amountsMsat: []},
+      expectBody: [['k1', K1_A], ['k1', K1_B], ['k1', K1_C], ['p', noteId(K1_D)]],
       why: 'k1 repeats rather than being comma-joined: append, never set'
     },
     {
-      name: 'callback that already carries query parameters',
+      name: 'a callback that already carries query parameters',
       op: 'rotate',
+      method: 'POST',
       callback: 'https://mint.example/w/cb?token=abc',
-      params: {k1: [K1_A], p1: noteId(K1_B)},
-      expectQuery: [['token', 'abc'], ['k1', K1_A], ['p1', noteId(K1_B)]],
+      params: {k1: [K1_A], p: [noteId(K1_B)], amountsMsat: []},
+      expectQuery: [['token', 'abc']],
+      expectBody: [['k1', K1_A], ['p', noteId(K1_B)]],
+      why: 'a swap is POSTed to the callback URL as given, its own parameters in the body'
+    },
+    {
+      name: 'a melt at a callback that already carries query parameters',
+      op: 'melt',
+      method: 'GET',
+      callback: 'https://mint.example/w/cb?token=abc',
+      params: {k1: [K1_A], pr: 'lnbc210n1pjq'},
+      expectQuery: [['token', 'abc'], ['k1', K1_A], ['pr', 'lnbc210n1pjq']],
       why: 'existing parameters must be preserved, not overwritten'
     }
   ],
@@ -1826,31 +1988,64 @@ const callbacks = {
     {
       name: 'melt with several k1',
       op: 'melt',
+      method: 'GET',
       params: {k1: [K1_A, K1_B], pr: 'lnbc210n1pjq'},
-      why: 'LUD-25: pr MUST NOT be combined with multiple k1. Merge first, then melt.'
+      why: 'a melt spends exactly one k1. Merge first, then melt.'
     },
     {
-      name: 'melt with an amount',
-      op: 'melt',
-      params: {k1: [K1_A], pr: 'lnbc210n1pjq', amountMsat: 5000},
-      why: 'LUD-25: pr MUST NOT be combined with amount'
-    },
-    {
-      name: 'rotate without p1',
+      name: 'a swap sent by GET',
       op: 'rotate',
-      params: {k1: [K1_A]},
-      why: 'p1 is required whenever pr is absent - a SERVICE must never generate the secret'
+      method: 'GET',
+      params: {k1: [K1_A], p: [noteId(K1_B)], amountsMsat: []},
+      why: 'a GET without pr is refused: a swap is a POST, so its spends stay out of the URL (luds bea9255)'
     },
     {
-      name: 'split without p2',
+      name: 'a melt sent by POST',
+      op: 'melt',
+      method: 'POST',
+      params: {k1: [K1_A], pr: 'lnbc210n1pjq'},
+      why: "a POST with pr is refused: a melt is LUD-03's GET"
+    },
+    {
+      name: 'a swap without p',
+      op: 'rotate',
+      method: 'POST',
+      params: {k1: [K1_A], p: [], amountsMsat: []},
+      why: 'a swap carries at least one p - a SERVICE must never generate the resulting note'
+    },
+    {
+      name: 'as many amounts as p',
       op: 'split',
-      params: {k1: [K1_A], amountMsat: 5000, p1: noteId(K1_B)},
-      why: 'p2 is required whenever amount is present'
+      method: 'POST',
+      params: {k1: [K1_A], p: [noteId(K1_B), noteId(K1_C)], amountsMsat: [5000, 5000]},
+      why: 'exactly one fewer amount than p: the last p takes the rest'
+    },
+    {
+      name: 'two p and no amount',
+      op: 'split',
+      method: 'POST',
+      params: {k1: [K1_A], p: [noteId(K1_B), noteId(K1_C)], amountsMsat: []},
+      why: 'exactly one fewer amount than p'
+    },
+    {
+      name: 'an amount of 0',
+      op: 'split',
+      method: 'POST',
+      params: {k1: [K1_A], p: [noteId(K1_B), noteId(K1_C)], amountsMsat: [0]},
+      why: 'each amount is a positive whole number of millisatoshis'
+    },
+    {
+      name: 'two p naming one note',
+      op: 'split',
+      method: 'POST',
+      params: {k1: [K1_A], p: [noteId(K1_B), bech32mOf('cp', bearerNoteOf(hexToBytes(K1_B)).Q)], amountsMsat: [5000]},
+      why: 'notes are compared by the Q they decode to: a bearer note\'s hex h and its cp1 are one note'
     },
     {
       name: 'no k1 at all',
       op: 'rotate',
-      params: {k1: [], p1: noteId(K1_B)},
+      method: 'POST',
+      params: {k1: [], p: [noteId(K1_B)], amountsMsat: []},
       why: 'nothing to burn'
     }
   ]
@@ -1866,10 +2061,10 @@ const responses = {
   version: VERSION,
   spec: SPEC,
   description:
-    'Classifying a SERVICE response. The distinction that matters for funds is definitive-rejection versus ambiguous-outcome: a parsed {"status":"ERROR"} means the request was processed and refused, while a transport failure, an unparseable body, or a 200 that does not confirm means the mutation MAY have landed - and for rotate/split/merge the WALLET-generated secrets are then the only copy of the outputs, so they must ride the error rather than be discarded. A confirmed mutation missing a signature the output or caller requires is its own outcome: it definitely landed, so the secrets matter more than ever. `op` says which call each case is driven through - a melt is the one mutation with no signature to return.',
+    'Classifying a SERVICE response. The distinction that matters for funds is definitive-rejection versus ambiguous-outcome: a parsed {"status":"ERROR"} means the request was processed and refused, while a transport failure, an unparseable body, or a 200 that does not confirm means the mutation MAY have landed - and for a swap the WALLET-generated spends are then the only copy of the outputs, so they must ride the error rather than be discarded. A confirmed swap missing a certificate is its own outcome: it definitely landed, so the spends matter more than ever. A swap answers {"status": "OK", "c": [cs1, ...]}, the i-th certificate for the i-th p (luds 3751008). `op` says which call each case is driven through - a melt is the one mutation with no certificate to return.',
   outcomes: {
     ok: 'the operation is confirmed',
-    unverifiable: 'the mutation is confirmed but an output came back without its cs1 certificate, which a SERVICE MUST return for every note it issues, a bearer note included (luds fd80cdd). The note EXISTS at the output the WALLET disclosed, so keep its secret even while reporting the missing proof',
+    unverifiable: 'the swap is confirmed but an output came back without its cs1 certificate, which a SERVICE MUST return, one per p, a bearer note included. The note EXISTS at the output the WALLET disclosed, so keep its spend even while reporting the missing proof',
     pending: 'this k1 has another operation in flight (a melt); retry shortly',
     spent: 'the SERVICE is authoritative that the note is already burned; a holder may lock it as spent',
     unknown: 'the SERVICE does not recognise this note; surface it, do not silently lock it',
@@ -1883,32 +2078,47 @@ const responses = {
       http: 200,
       body: {status: 'OK'},
       expect: 'unverifiable',
-      why: 'every output is owed a cs1 certificate in c, a bearer note included (luds fd80cdd); without one the note it names cannot be verified offline. The note exists at the output the WALLET disclosed'
+      why: 'every output is owed a cs1 certificate in c, a bearer note included; without one the note it names cannot be verified offline. The note exists at the output the WALLET disclosed'
     },
     {
       name: 'success with its certificate',
       op: 'mutation',
       http: 200,
-      body: {status: 'OK', c: CS1_A},
+      body: {status: 'OK', c: [CS1_A]},
       expect: 'ok',
-      signature: CS1_A
+      certificates: [CS1_A]
     },
     {
       name: 'split success with both certificates',
       op: 'split',
       http: 200,
-      body: {status: 'OK', c: CS1_A, c2: CS1_B},
+      body: {status: 'OK', c: [CS1_A, CS1_B]},
       expect: 'ok',
-      signature: CS1_A,
-      changeSignature: CS1_B
+      certificates: [CS1_A, CS1_B]
     },
     {
       name: 'a split that certifies only its first output',
       op: 'split',
       http: 200,
+      body: {status: 'OK', c: [CS1_A]},
+      expect: 'unverifiable',
+      why: 'c holds one certificate per p, in order; the last p is not a lesser note'
+    },
+    {
+      name: 'a certificate as a bare string',
+      op: 'mutation',
+      http: 200,
       body: {status: 'OK', c: CS1_A},
       expect: 'unverifiable',
-      why: 'the change is owed its certificate in c2 exactly as the first output is in c; the change is not a lesser note'
+      why: 'c is an array since luds 3751008; a bare string is the shape before it, and certifies nothing a current WALLET reads. The note exists regardless'
+    },
+    {
+      name: 'a split certified in c and c2',
+      op: 'split',
+      http: 200,
+      body: {status: 'OK', c: CS1_A, c2: CS1_B},
+      expect: 'unverifiable',
+      why: 'the c and c2 of a split before luds bea9255: the swap landed, but neither certificate is where a WALLET looks'
     },
     {
       name: 'melt success with its verify',
@@ -1940,7 +2150,7 @@ const responses = {
       http: 200,
       body: {status: 'ERROR', reason: 'pending'},
       expect: 'pending',
-      why: 'the exact reason string LUD-25 specifies for a k1 mid-melt'
+      why: 'the exact reason LUD-25 fixes for a pending Q: mid-melt, or named by an open mint invoice'
     },
     {
       name: 'already in use',
@@ -1948,7 +2158,7 @@ const responses = {
       http: 200,
       body: {status: 'ERROR', reason: 'already in use'},
       expect: 'spent',
-      why: 'the exact reason LUD-25 fixes for a spend that opens a burned note at the callback'
+      why: 'the exact reason LUD-25 fixes for a spend that opens a burned note at the callback, or a p naming an outstanding or burned one'
     },
     {
       name: 'unknown note',
@@ -1993,6 +2203,22 @@ const responses = {
       http: 200,
       body: {status: 'ERROR', reason: 'This mint is sunsetting - splits are disabled.'},
       expect: 'error'
+    },
+    {
+      name: 'insufficient value',
+      op: 'split',
+      http: 200,
+      body: {status: 'ERROR', reason: 'insufficient value'},
+      expect: 'error',
+      why: 'the last p would be worth less than 1000 msat; nothing was burned'
+    },
+    {
+      name: 'rate limited',
+      op: 'mutation',
+      http: 200,
+      body: {status: 'ERROR', reason: 'rate limited'},
+      expect: 'error',
+      why: 'any request of LUD-25 or LUD-26 MAY be answered "rate limited", changing no state: retry later'
     },
     {
       name: 'error with no reason',
@@ -2040,158 +2266,178 @@ const responses = {
 
 // ---- vectors: withdrawRequest info ---------------------------------------
 
+// A withdrawRequest for a note: LUD-25's fields in one lnurlcash object
+// (luds 3751008).
+const FEES_A = {base_msat: 1000, ppm: 2000}
+const noteInfo = (fields = {}, cash = {}) => ({
+  tag: 'withdrawRequest',
+  callback: CB,
+  k1: K1_A,
+  minWithdrawable: 21000,
+  maxWithdrawable: 21000,
+  payLink: PAY_LINK,
+  ...fields,
+  lnurlcash: {mintPubkey: MINT_PUB, fees: FEES_A, ...cash}
+})
+
 const withdrawInfo = {
   version: VERSION,
-  spec: 'LUD-03, LUD-25',
+  spec: 'LUD-03, LUD-19, LUD-25',
   description:
-    'The informational GET on a note. Never burns, rotates or alters it. maxWithdrawable is the ONLY authoritative statement of what a note is worth - the URL\'s own `amount` is a claim and the SERVICE ignores it here. The response\'s k1 MUST be the bearer secret itself, never a derived or opaque id. Offline verification is mandatory, so the response MUST also carry `mintPubkey`, and LUD-19 `payLink` to the mint payRequest (luds fd80cdd). A burned or mid-melt note answers with 0 and no certificate, the stable compressed secp256k1 key the SERVICE\'s note signatures verify against; without it a holder handed a note has nothing to check it against.',
+    "The informational GET on a note. Never burns, swaps or alters it. maxWithdrawable is the ONLY authoritative statement of what a note is worth - the URL's own `amount` is a claim and the SERVICE ignores it here. The response's k1 MUST be the spend queried, echoed, never a derived or opaque id. It MUST carry LUD-19 payLink to the mint payRequest and a lnurlcash object (luds 3751008) with mintPubkey and fees, the same fees the mint payRequest advertises, and the certificate c of an outstanding note. A withdrawRequest that carries lnurlcash is a note, and a WALLET refuses it as payment unless lnurlcash.c verifies against lnurlcash.mintPubkey; one without lnurlcash is an ordinary LUD-03 voucher. A burned or pending note answers worth 0 with no certificate. A WALLET looks a note up by ?p= and never sends ?k1= here (luds 97584d0); a SERVICE answers both.",
   queriedUrl: 'https://mint.example/w?k1=' + K1_A + '&amount=99999&c=' + 'ab'.repeat(69),
   requestMustNotSend: ['c'],
   requestMustSendUnchanged: ['k1'],
   accepted: [
-    {
-      name: 'minimal valid',
-      body: {tag: 'withdrawRequest', callback: CB, k1: K1_A, minWithdrawable: 0, maxWithdrawable: 21000, mintPubkey: MINT_PUB, payLink: PAY_LINK},
-      maxWithdrawable: 21000
-    },
-    {
-      name: 'minWithdrawable omitted',
-      body: {tag: 'withdrawRequest', callback: CB, k1: K1_A, maxWithdrawable: 21000, mintPubkey: MINT_PUB, payLink: PAY_LINK},
-      maxWithdrawable: 21000
-    },
+    {name: 'minimal valid', body: noteInfo({minWithdrawable: 0}), maxWithdrawable: 21000},
+    {name: 'minWithdrawable omitted', body: (({minWithdrawable, ...rest}) => rest)(noteInfo()), maxWithdrawable: 21000},
     {
       name: 'echoed k1 in a different casing',
-      body: {tag: 'withdrawRequest', callback: CB, k1: K1_A.toUpperCase(), maxWithdrawable: 21000, mintPubkey: MINT_PUB, payLink: PAY_LINK},
+      body: noteInfo({k1: K1_A.toUpperCase()}),
       maxWithdrawable: 21000,
       why: 'k1 is bytes; casing carries no meaning'
     },
     {
       name: 'mintPubkey in a different casing',
-      body: {tag: 'withdrawRequest', callback: CB, k1: K1_A, maxWithdrawable: 21000, mintPubkey: MINT_PUB.toUpperCase(), payLink: PAY_LINK},
+      body: noteInfo({}, {mintPubkey: MINT_PUB.toUpperCase()}),
       maxWithdrawable: 21000,
-      why: 'a pubkey is bytes too, and a SERVICE that upper-cases its hex is still naming the same key'
+      why: 'hex is read in any case (luds fda194d)'
     },
     {
-      name: 'a burned or mid-melt note',
-      body: {tag: 'withdrawRequest', callback: CB, k1: K1_A, minWithdrawable: 0, maxWithdrawable: 0, mintPubkey: MINT_PUB, payLink: PAY_LINK},
+      name: 'a lnurlcash key the WALLET does not know',
+      body: noteInfo({}, {expires: 1800000000}),
+      maxWithdrawable: 21000,
+      why: 'a WALLET MUST ignore keys in lnurlcash that it does not know'
+    },
+    {
+      name: 'a burned or pending note',
+      body: noteInfo({minWithdrawable: 0, maxWithdrawable: 0}),
       maxWithdrawable: 0,
-      why: 'luds fd80cdd: a burned note, and one whose melt is still in flight, answers the informational GET as a withdrawRequest worth 0 with no c, as LUD-03 allows, never as an error. 0 means nothing to withdraw now: burned, or pending until its melt verify settles or answers Not found'
+      why: 'a burned note, and a pending one (mid-melt, or named by an open mint invoice), answers the informational GET worth 0 with no c, as LUD-03 allows, never as an error'
     }
   ],
   rejected: [
-    {name: 'wrong tag', body: {tag: 'payRequest', callback: CB, k1: K1_A, maxWithdrawable: 21000, mintPubkey: MINT_PUB, payLink: PAY_LINK}},
-    {name: 'no callback', body: {tag: 'withdrawRequest', k1: K1_A, maxWithdrawable: 21000, mintPubkey: MINT_PUB, payLink: PAY_LINK}},
-    {name: 'no k1', body: {tag: 'withdrawRequest', callback: CB, maxWithdrawable: 21000, mintPubkey: MINT_PUB, payLink: PAY_LINK}},
-    {name: 'no maxWithdrawable', body: {tag: 'withdrawRequest', callback: CB, k1: K1_A, mintPubkey: MINT_PUB, payLink: PAY_LINK}},
-    {name: 'maxWithdrawable is a string', body: {tag: 'withdrawRequest', callback: CB, k1: K1_A, maxWithdrawable: '21000', mintPubkey: MINT_PUB, payLink: PAY_LINK}},
-    {name: 'negative maxWithdrawable', body: {tag: 'withdrawRequest', callback: CB, k1: K1_A, maxWithdrawable: -1, mintPubkey: MINT_PUB, payLink: PAY_LINK}},
-    {
-      name: 'fractional maxWithdrawable',
-      body: {tag: 'withdrawRequest', callback: CB, k1: K1_A, maxWithdrawable: 21000.5, mintPubkey: MINT_PUB, payLink: PAY_LINK},
-      why: 'msat are integers'
-    },
+    {name: 'wrong tag', body: noteInfo({tag: 'payRequest'})},
+    {name: 'no callback', body: (({callback, ...rest}) => rest)(noteInfo())},
+    {name: 'no k1', body: (({k1, ...rest}) => rest)(noteInfo())},
+    {name: 'no maxWithdrawable', body: (({maxWithdrawable, ...rest}) => rest)(noteInfo())},
+    {name: 'maxWithdrawable is a string', body: noteInfo({maxWithdrawable: '21000'})},
+    {name: 'negative maxWithdrawable', body: noteInfo({minWithdrawable: 0, maxWithdrawable: -1})},
+    {name: 'fractional maxWithdrawable', body: noteInfo({minWithdrawable: 0, maxWithdrawable: 21000.5}), why: 'msat are integers'},
     {
       name: 'maxWithdrawable past 2^63',
-      body: {tag: 'withdrawRequest', callback: CB, k1: K1_A, maxWithdrawable: 2 ** 64, mintPubkey: MINT_PUB, payLink: PAY_LINK},
+      body: noteInfo({minWithdrawable: 0, maxWithdrawable: 2 ** 64}),
       why: 'no common integer type holds it and a double rounds it - refuse rather than guess the amount'
     },
-    {name: 'minWithdrawable above maxWithdrawable', body: {tag: 'withdrawRequest', callback: CB, k1: K1_A, minWithdrawable: 30000, maxWithdrawable: 21000, mintPubkey: MINT_PUB, payLink: PAY_LINK}},
+    {name: 'minWithdrawable above maxWithdrawable', body: noteInfo({minWithdrawable: 30000})},
     {
       name: 'echoed a different k1 than queried',
-      body: {tag: 'withdrawRequest', callback: CB, k1: K1_B, maxWithdrawable: 21000, mintPubkey: MINT_PUB, payLink: PAY_LINK},
-      why: 'spec MUST: the response k1 is the bearer secret itself. A SERVICE returning something else is non-compliant, or the note was rotated by someone else'
+      body: noteInfo({k1: K1_B}),
+      why: 'the response k1 is the spend queried. A SERVICE returning something else is non-compliant, or the note was swapped by someone else'
     },
     {
       name: 'no payLink',
-      body: {tag: 'withdrawRequest', callback: CB, k1: K1_A, maxWithdrawable: 21000, mintPubkey: MINT_PUB},
-      why: 'luds fd80cdd: the response MUST carry LUD-19 payLink to the mint payRequest, which is what tells a WALLET the link is a note and not a one-shot voucher'
+      body: (({payLink, ...rest}) => rest)(noteInfo()),
+      why: 'the response MUST carry LUD-19 payLink to the mint payRequest'
+    },
+    {
+      name: 'no lnurlcash object',
+      body: (({lnurlcash, ...rest}) => rest)(noteInfo()),
+      why: 'without lnurlcash it is an ordinary LUD-03 voucher, and a WALLET MUST NOT treat it as a note'
+    },
+    {
+      name: 'mintPubkey and c at the top level',
+      body: (({lnurlcash, ...rest}) => ({...rest, mintPubkey: MINT_PUB}))(noteInfo()),
+      why: 'the shape before luds 3751008: a current WALLET finds no lnurlcash object, so no note'
     },
     {
       name: 'no mintPubkey',
-      body: {tag: 'withdrawRequest', callback: CB, k1: K1_A, minWithdrawable: 0, maxWithdrawable: 21000, payLink: PAY_LINK},
-      why: 'offline verification is mandatory. Without the key a note signature verifies against nothing, and whoever is handed the note is back to the leap of faith the signature exists to remove'
+      body: noteInfo({}, {mintPubkey: undefined}),
+      why: 'offline verification is mandatory: without the key a certificate verifies against nothing'
     },
     {
       name: 'mintPubkey that is not a compressed secp256k1 key',
-      body: {tag: 'withdrawRequest', callback: CB, k1: K1_A, maxWithdrawable: 21000, mintPubkey: MINT_PUB.slice(2), payLink: PAY_LINK},
-      why: 'an x-only key, a node URI or a truncated hex string verifies nothing. Refused at the response rather than at the first signature check, where the same fault would look like a forged note'
+      body: noteInfo({}, {mintPubkey: MINT_PUB.slice(2)}),
+      why: 'an x-only key, a node URI or a truncated hex string verifies nothing'
+    },
+    {
+      name: 'no fees',
+      body: noteInfo({}, {fees: undefined}),
+      why: "a SERVICE MUST advertise fees in its withdrawRequest, the same as its mint payRequest's, so a WALLET melting sees the routing budget it is owed (luds cbe3ffb)"
     }
   ]
 }
 
 // ---- vectors: payRequest -------------------------------------------------
 
+// A mint payRequest: a lnurlcash object and a commentAllowed of at least 64
+// (luds 3751008).
+const mintPay = ({cash = {}, ...fields} = {}) => ({
+  tag: 'payRequest',
+  callback: 'https://mint.example/p/cb',
+  minSendable: 1000,
+  maxSendable: 100000000,
+  metadata: meta([['text/plain', 'Mint a note at mint.example'], ['text/identifier', 'mint@mint.example']]),
+  commentAllowed: 64,
+  ...fields,
+  lnurlcash: {withdrawLink: 'https://mint.example/w', mintPubkey: MINT_PUB, fees: FEES_A, ...cash}
+})
+const FEE_A_READ = {baseFeeMsat: 1000, feePpm: 2000}
+
 const payRequest = {
   version: VERSION,
-  spec: 'LUD-06, LUD-11, LUD-16, LUD-21, LUD-25',
+  spec: 'LUD-06, LUD-11, LUD-12, LUD-16, LUD-21, LUD-25, LUD-26',
   description:
-    'Minting. A LUD-06 payRequest MAY advertise `withdrawLink`, the raw LUD-17 URL of the withdraw endpoint, and MUST then advertise `commentAllowed: 64`. Before paying, WALLET generates and persists a 32-byte secret and sends `comment=hex(sha256(secret))`; SERVICE rejects a missing or malformed comment before issuing an invoice. The payment preimage is settlement proof, never the bearer k1.',
+    "Minting. A LUD-06 payRequest carrying a lnurlcash object and a commentAllowed of at least 64 is a mint payRequest (luds 3751008): lnurlcash.withdrawLink is the https:// URL of the withdraw endpoint (a WALLET also accepts LUD-17's lnurlw://), lnurlcash.mintPubkey the key its certificates verify against, and lnurlcash.fees {base_msat, ppm} what a mint credits. Before paying, the WALLET names the note it buys with comment = cp1<Q>, or a bearer note's hex h; the SERVICE refuses a missing or malformed comment, and one naming a used Q, before issuing an invoice. Every mint invoice quotes lnurlcash.credit, what the note will be worth - at least what fees give. A payRequest carrying lnurlcash without commentAllowed is a LUD-26 Lightning Address, which mints into its share and is no mint payRequest. The payment preimage is settlement proof, never the note's spend.",
   accepted: [
     {
-      name: 'a minting payRequest',
-      body: {
-        tag: 'payRequest',
-        callback: 'https://mint.example/p/cb',
-        minSendable: 1000,
-        maxSendable: 100000000,
-        metadata: meta([['text/plain', 'a mint'], ['text/identifier', 'mint@mint.example']]),
-        commentAllowed: 64,
-        withdrawLink: 'lnurlw://mint.example/w',
-        mintPubkey: MINT_PUB
-      },
-      withdrawLink: 'lnurlw://mint.example/w',
-      commentAllowed: 64,
-      mintFee: null
-    },
-    {
-      name: 'withdrawLink in plain URL form',
-      body: {
-        tag: 'payRequest',
-        callback: 'https://mint.example/p/cb',
-        minSendable: 1000,
-        maxSendable: 100000000,
-        metadata: meta([['text/plain', 'a mint'], ['text/identifier', 'mint@mint.example']]),
-        commentAllowed: 64,
-        withdrawLink: 'https://mint.example/w',
-        mintPubkey: MINT_PUB
-      },
+      name: 'a mint payRequest',
+      body: mintPay(),
+      mintPayRequest: true,
       withdrawLink: 'https://mint.example/w',
       commentAllowed: 64,
-      mintFee: null,
-      why: 'LUD-25 says a raw, non-bech32 URL "as described in LUD-17", and LUD-17 describes both the lnurlw:// scheme and the plain URL it stands for. lnurl-mint, and the spec diagram, use this form; moneyer uses lnurlw://. A WALLET MUST accept either, unchanged, and resolve it through the same LUD-17 rule as any other input'
+      mintFee: FEE_A_READ
+    },
+    {
+      name: 'withdrawLink in its lnurlw:// form',
+      body: mintPay({cash: {withdrawLink: 'lnurlw://mint.example/w'}}),
+      mintPayRequest: true,
+      withdrawLink: 'lnurlw://mint.example/w',
+      commentAllowed: 64,
+      mintFee: FEE_A_READ,
+      why: 'withdrawLink is the https:// URL since luds fd80cdd, but a WALLET SHOULD still accept LUD-17\'s lnurlw:// and resolve it through the same LUD-17 rule as any other input'
     },
     {
       name: 'withdrawLink on an onion service',
-      body: {
-        tag: 'payRequest',
+      body: mintPay({
         callback: 'http://mintmintmintmintmintmintmintmintmintmintmintmintmintmi.onion/p/cb',
-        minSendable: 1000,
-        maxSendable: 100000000,
-        metadata: meta([['text/plain', 'a mint']]),
-        commentAllowed: 64,
-        withdrawLink: 'lnurlw://mintmintmintmintmintmintmintmintmintmintmintmintmintmi.onion/w',
-        mintPubkey: MINT_PUB
-      },
-      withdrawLink: 'lnurlw://mintmintmintmintmintmintmintmintmintmintmintmintmintmi.onion/w',
+        cash: {withdrawLink: 'http://mintmintmintmintmintmintmintmintmintmintmintmintmintmi.onion/w'}
+      }),
+      mintPayRequest: true,
+      withdrawLink: 'http://mintmintmintmintmintmintmintmintmintmintmintmintmintmi.onion/w',
       commentAllowed: 64,
-      mintFee: null,
-      why: 'the parser passes the link through; resolution to http:// happens when a note is built from it (see note-url.json build)'
+      mintFee: FEE_A_READ,
+      why: 'http:// only for an onion service'
     },
     {
-      name: 'with an advertised fee',
-      body: {
-        tag: 'payRequest',
-        callback: 'https://mint.example/p/cb',
-        minSendable: 1000,
-        maxSendable: 100000000,
-        metadata: meta([['text/plain', 'a mint'], ['text/plain', 'Mint fees: 1000,2000']]),
-        commentAllowed: 64,
-        withdrawLink: 'lnurlw://mint.example/w',
-        mintPubkey: MINT_PUB
-      },
-      withdrawLink: 'lnurlw://mint.example/w',
+      name: 'a free mint',
+      body: mintPay({cash: {fees: {base_msat: 0, ppm: 0}}}),
+      mintPayRequest: true,
+      withdrawLink: 'https://mint.example/w',
       commentAllowed: 64,
-      mintFee: {baseFeeMsat: 1000, feePpm: 2000}
+      mintFee: {baseFeeMsat: 0, feePpm: 0}
+    },
+    {
+      name: 'a LUD-26 Lightning Address',
+      body: (({commentAllowed, ...rest}) => ({
+        ...rest,
+        callback: 'https://mint.example/lnurlp/alice/cb',
+        metadata: meta([['text/plain', 'Pay alice@mint.example'], ['text/identifier', 'alice@mint.example']])
+      }))(mintPay()),
+      mintPayRequest: false,
+      withdrawLink: 'https://mint.example/w',
+      mintFee: FEE_A_READ,
+      why: 'the same lnurlcash object as the mint payRequest and no commentAllowed: it mints into its share, so a WALLET MUST NOT attach a cp1 or h to it, and an internal transfer goes to its callback'
     },
     {
       name: 'an ordinary payRequest with no minting',
@@ -2202,6 +2448,7 @@ const payRequest = {
         maxSendable: 100000000,
         metadata: meta([['text/plain', 'not a mint']])
       },
+      mintPayRequest: false,
       withdrawLink: null,
       mintFee: null
     }
@@ -2210,42 +2457,61 @@ const payRequest = {
     {name: 'wrong tag', body: {tag: 'withdrawRequest', callback: 'https://mint.example/p/cb'}},
     {name: 'no callback', body: {tag: 'payRequest', minSendable: 1000, maxSendable: 1000}},
     {
-      name: 'minting payRequest without room for the required hash comment',
-      body: {
-        tag: 'payRequest',
-        callback: 'https://mint.example/p/cb',
-        minSendable: 1000,
-        maxSendable: 100000000,
-        metadata: meta([['text/plain', 'a broken mint']]),
-        withdrawLink: 'lnurlw://mint.example/w',
-        mintPubkey: MINT_PUB
-      },
-      why: 'current LUD-25 draft: minting is unavailable unless commentAllowed can carry exactly the 64-character hash commitment'
+      name: 'lnurlcash with a commentAllowed too short to name a note',
+      body: mintPay({commentAllowed: 32}),
+      why: 'a mint payRequest needs a commentAllowed of at least 64; a Lightning Address sets none'
     },
     {
-      name: 'minting payRequest without mintPubkey',
-      body: {
-        tag: 'payRequest',
-        callback: 'https://mint.example/p/cb',
-        minSendable: 1000,
-        maxSendable: 100000000,
-        metadata: meta([['text/plain', 'a mint']]),
-        commentAllowed: 64,
-        withdrawLink: 'https://mint.example/w'
-      },
-      why: 'luds fd80cdd: a SERVICE MUST publish mintPubkey in its mint payRequest, so a WALLET knows the key before it pays and can check the certificate of the note it mints'
+      name: 'a mint payRequest without mintPubkey',
+      body: mintPay({cash: {mintPubkey: undefined}}),
+      why: 'a SERVICE MUST publish lnurlcash.mintPubkey, so a WALLET knows the key before it pays'
+    },
+    {
+      name: 'a mint payRequest without fees',
+      body: mintPay({cash: {fees: undefined}}),
+      why: 'a SERVICE MUST advertise lnurlcash.fees, so a WALLET knows what a mint credits before it asks for an invoice'
+    },
+    {
+      name: 'a mint payRequest without withdrawLink',
+      body: mintPay({cash: {withdrawLink: undefined}}),
+      why: 'a WALLET cannot tell where the notes it mints are redeemed'
+    },
+    {
+      name: 'the fields at the top level',
+      body: (({lnurlcash, ...rest}) => ({
+        ...rest,
+        metadata: meta([['text/plain', 'a mint'], ['text/plain', 'Mint fees: 1000,2000']]),
+        withdrawLink: 'https://mint.example/w',
+        mintPubkey: MINT_PUB
+      }))(mintPay()),
+      why: 'the shape before luds 3751008, with the retired Mint fees token: a current WALLET finds no lnurlcash object, so no mint'
     }
   ],
   mintCallback: {
     accepted: [
       {
-        name: 'wallet names the freshly minted note before invoice creation',
+        name: 'the WALLET names its bearer note by its hex h',
         amountMsat: 21000,
         comment: noteId(K1_A),
         result: 'invoice',
         noteId: noteId(K1_A),
         bearerK1: K1_A,
         paymentPreimageIsBearerK1: false
+      },
+      {
+        name: 'the WALLET names a key-path note by its cp1',
+        amountMsat: 21000,
+        comment: part2.branches[0].accounts[0].wallet[0].cp1,
+        result: 'invoice',
+        paymentPreimageIsBearerK1: false
+      },
+      {
+        name: 'a retry of an open invoice\'s request',
+        amountMsat: 21000,
+        comment: noteId(K1_A),
+        state: 'named by an open mint invoice for the same amount',
+        result: 'the same invoice',
+        why: 'a mint request at the same payRequest with the same Q and amount as an open mint invoice is a retry, answered with that invoice'
       }
     ],
     rejected: [
@@ -2254,43 +2520,83 @@ const payRequest = {
         amountMsat: 21000,
         comment: null,
         result: 'error-before-invoice',
-        why: 'an unnamed mint would make the payment preimage the money, which the current draft no longer permits'
+        why: 'an unnamed mint would make the payment preimage the money'
       },
       {
         name: 'malformed comment',
         amountMsat: 21000,
         comment: 'not-a-32-byte-hash',
         result: 'error-before-invoice',
-        why: 'comment must be bare hex encoding of a 32-byte SHA-256 output'
+        why: "comment is a cp1, or a bearer note's 64-hex h"
+      },
+      {
+        name: 'a comment naming an outstanding or burned note',
+        amountMsat: 21000,
+        comment: noteId(K1_A),
+        state: 'outstanding',
+        result: 'error-before-invoice',
+        reason: 'already in use',
+        why: 'paying it would credit a note whose spend someone already holds'
+      },
+      {
+        name: 'a comment naming a pending note',
+        amountMsat: 42000,
+        comment: noteId(K1_A),
+        state: 'named by an open mint invoice for another amount',
+        result: 'error-before-invoice',
+        reason: 'pending',
+        why: 'an open mint invoice holds its Q pending; whichever payment settled first would take it'
+      },
+      {
+        name: 'a mint that would credit under 1000 msat',
+        amountMsat: 1999,
+        fees: {base_msat: 1000, ppm: 0},
+        comment: noteId(K1_A),
+        result: 'error-before-invoice',
+        reason: 'insufficient value',
+        why: 'no note is worth less than 1000 msat'
       }
     ]
   },
   invoice: {
+    fees: FEES_A,
     accepted: [
       {
-        name: 'invoice for the amount requested',
+        name: 'an invoice for the amount requested, quoting its credit',
         requestedMsat: 21000,
-        body: {pr: 'lnbc210n1pjqrstuvwxyz'},
+        body: {pr: 'lnbc210n1pjqrstuvwxyz', routes: [], lnurlcash: {credit: 19958}},
+        credit: 19958,
         disposable: true,
-        why: 'LUD-11: disposable absent MUST be read as true'
+        why: 'LUD-11: disposable absent MUST be read as true. 21000 - 1000 - floor(21000 * 2000 / 1e6) = 19958'
+      },
+      {
+        name: 'a credit above what the fees give',
+        requestedMsat: 21000,
+        body: {pr: 'lnbc210n1pjqrstuvwxyz', routes: [], lnurlcash: {credit: 21000}},
+        credit: 21000,
+        disposable: true,
+        why: 'a SERVICE MAY quote a higher credit than fees give, never a lower one; the quote is what it credits'
       },
       {
         name: 'explicitly reusable address',
         requestedMsat: 21000,
-        body: {pr: 'lnbc210n1pjqrstuvwxyz', disposable: false},
+        body: {pr: 'lnbc210n1pjqrstuvwxyz', routes: [], disposable: false, lnurlcash: {credit: 19958}},
+        credit: 19958,
         disposable: false
       },
       {
         name: 'with a LUD-21 verify url',
         requestedMsat: 21000,
-        body: {pr: 'lnbc210n1pjqrstuvwxyz', verify: 'https://mint.example/verify/abc'},
+        body: {pr: 'lnbc210n1pjqrstuvwxyz', routes: [], verify: 'https://mint.example/verify/abc', lnurlcash: {credit: 19958}},
+        credit: 19958,
         disposable: true,
         verify: 'https://mint.example/verify/abc'
       },
       {
         name: 'amountless invoice passes through',
         requestedMsat: 21000,
-        body: {pr: 'lnbc1pjqrstuvwxyz'},
+        body: {pr: 'lnbc1pjqrstuvwxyz', routes: [], lnurlcash: {credit: 19958}},
+        credit: 19958,
         disposable: true,
         why: 'nothing to check it against here; the SERVICE judges it later'
       }
@@ -2299,8 +2605,20 @@ const payRequest = {
       {
         name: 'invoice for a different amount',
         requestedMsat: 21000,
-        body: {pr: 'lnbc220n1pjqrstuvwxyz'},
+        body: {pr: 'lnbc220n1pjqrstuvwxyz', routes: [], lnurlcash: {credit: 19958}},
         why: 'a SERVICE answering with an invoice for another amount is broken or hostile'
+      },
+      {
+        name: 'no credit quoted',
+        requestedMsat: 21000,
+        body: {pr: 'lnbc210n1pjqrstuvwxyz', routes: []},
+        why: 'every mint invoice quotes lnurlcash.credit, and a WALLET shows it before paying (luds 3751008)'
+      },
+      {
+        name: 'a credit below what the fees give',
+        requestedMsat: 21000,
+        body: {pr: 'lnbc210n1pjqrstuvwxyz', routes: [], lnurlcash: {credit: 19000}},
+        why: 'never lower than fees give: 19958 here'
       },
       {name: 'no invoice', requestedMsat: 21000, body: {}}
     ]
@@ -2344,7 +2662,13 @@ const payRequest = {
         name: 'melt failed, note restored',
         body: {status: 'ERROR', reason: 'Not found'},
         outcome: 'failed',
-        why: 'luds fd80cdd: a melt verify answers LUD-21 Not found once the payment failed and the note is outstanding again. For a URL the SERVICE handed out for a melt, nothing else answers Not found'
+        why: "a melt's verify answers an error once the payment failed and the note is outstanding again"
+      },
+      {
+        name: 'melt failed, in other words',
+        body: {status: 'ERROR', reason: 'payment failed'},
+        outcome: 'failed',
+        why: 'any reason (luds bbbe6ec): on an error the WALLET looks the note up, and a melt whose note is outstanding again has failed'
       }
     ],
     rejected: [
@@ -2361,73 +2685,75 @@ const lifecycle = {
   version: VERSION,
   spec: SPEC,
   description:
-    'The state machine a holder must implement, and the transitions that are fund-critical. These are behavioural requirements rather than pure functions, so they are expressed as scenarios the mock mint can drive.',
+    "The state machine a holder must implement, and the transitions that are fund-critical. A SERVICE answers each Q by its state (luds 4c4719b): unknown, outstanding, pending (mid-melt, or named by an open mint invoice) or burned, and changes it only along the transitions LUD-25 lists. These are behavioural requirements rather than pure functions, so they are expressed as scenarios the mock mint can drive.",
   states: ['pending', 'confirmed', 'spent'],
+  noteStates: ['unknown', 'outstanding', 'pending', 'burned'],
+  transitions: [
+    {from: 'unknown', to: 'pending', when: 'a mint invoice names it'},
+    {from: 'unknown', to: 'outstanding', when: 'a swap names it as a p, or LUD-26 credits it'},
+    {from: 'outstanding', to: 'pending', when: 'it is melted'},
+    {from: 'outstanding', to: 'burned', when: 'a swap spends it'},
+    {from: 'pending', to: 'outstanding', when: 'its mint invoice is paid, or its melt\'s payment fails'},
+    {from: 'pending', to: 'burned', when: 'its mint invoice expires or is cancelled, or its melt\'s payment settles'}
+  ],
   scenarios: [
     {
-      name: 'mint to a wallet-generated secret',
-      steps: ['persist a fresh secret', 'send its hash as the LUD-12 comment', 'pay the invoice', 'claim with the persisted secret'],
+      name: 'mint to a wallet-generated note',
+      steps: ['persist a fresh secret', 'send its cp1, or a bearer note\'s hex h, as the LUD-12 comment', 'show the quoted credit', 'pay the invoice', 'look the note up by p'],
       requirement:
-        'a SERVICE MUST reject a missing or malformed comment before invoicing. The payment preimage is only settlement proof; the freshly minted bearer k1 is the WALLET-generated secret whose hash was carried in comment.'
+        'a SERVICE MUST reject a missing or malformed comment, or one naming a used Q, before invoicing, and quote lnurlcash.credit with the invoice. The Q is pending until the invoice is paid, then outstanding at exactly the quoted credit. The payment preimage is only settlement proof.'
     },
     {
       name: 'melt is not settlement',
       steps: ['melt', 'receive OK', 'observe the note still reserved'],
       requirement:
-        'OK on a melt means the payment is in flight. The note MUST NOT be treated as confirmed spent until settlement, and a failed payment restores it to outstanding. The OK carries LUD-21 verify: settled true (with the preimage) confirms the burn, Not found confirms the failure and the restored note. A holder locking it optimistically must be able to unlock on a confirmed failure.'
+        "OK on a melt means the payment is in flight. The note MUST NOT be treated as confirmed spent until settlement, and a failed payment restores it to outstanding. The OK carries LUD-21 verify: settled true (with the preimage) confirms the burn; an error means look the note up, and a note outstanding again means the melt failed. A holder locking it optimistically must be able to unlock on a confirmed failure."
     },
     {
       name: 'pending lockout',
-      steps: ['melt k1', 'attempt a rotate on the same k1 before settlement'],
-      requirement: 'the second call fails with reason "pending" and MUST be retried, never read as spent. Meanwhile the informational GET answers the note as worth 0 (luds fd80cdd)'
+      steps: ['melt k1', 'attempt a swap on the same k1 before settlement'],
+      requirement: 'the swap fails with reason "pending" and MUST be retried, never read as spent. Meanwhile the informational GET answers the note as worth 0'
     },
     {
-      name: 'ambiguous rotate',
-      steps: ['rotate', 'the connection drops before a response'],
+      name: 'ambiguous swap',
+      steps: ['swap', 'the connection drops before a response'],
       requirement:
-        'the fresh secret MUST be preserved, because the SERVICE may have minted it. Probe the input k1 with an informational GET: still live means the request never landed and the secret can be dropped; spent or unknown means the burn landed and the preserved secret is the only remaining money; a failed probe means keep everything.'
+        'every fresh spend MUST be preserved, because the SERVICE may have minted them. Retry the same request, which returns its original answer once accepted; or look the inputs and outputs up by p: an input still outstanding and every p unknown means the request never landed, and the fresh spends can be reused in the next one; a failed lookup means keep everything.'
     },
     {
       name: 'ambiguous split',
       steps: ['split', 'the response is unparseable'],
-      requirement: 'BOTH fresh secrets must be preserved, in output order: the split-off note first, then the change'
+      requirement: 'EVERY fresh spend must be preserved, in the order of the request: each p\'s note, the last holding the rest'
     },
     {
-      name: 'a retried mutation',
-      steps: [
-        'rotate',
-        'the connection drops after the SERVICE applied it',
-        'the HTTP stack silently resends the identical request'
-      ],
+      name: 'a retried swap',
+      steps: ['swap', 'the connection drops after the SERVICE applied it', 'the WALLET sends the same request again'],
       requirement:
-        'a SERVICE MUST recognize the byte-identical retry from the same k1 set, p1, p2 and amount, and return the original success, with the same c and c2 where the outputs had any, without moving balance again. A WALLET still persists every fresh output secret before sending the first request and keeps it across an ambiguous transport failure. A request that changes any recorded field is a genuine double-spend attempt and gets the ordinary already-spent refusal.'
+        'a SERVICE MUST recognise a request that burns the same set of Q with the same p and amount in the same order, compared decoded, and return the original success - one certificate per p, fresh ones allowed - without moving balance again. A request that changes any of them is no retry: its p are outstanding, and it is refused "already in use".'
     },
     {
-      name: 'settle a merge or split output',
-      steps: ['merge', 'informational GET on the new note', 'rotate'],
+      name: 'settle a swap\'s outputs',
+      steps: ['split', 'look each output up by p'],
       requirement:
-        'neither response carries the output amount, and a fee-charging SERVICE may have deducted from a split\'s change or refunded into a merge\'s result. The authoritative value comes from the informational GET, and that GET puts k1 on the wire, so a rotate should follow.'
+        "each p but the last is worth its amount and the last the rest, with no fee: swaps are free (luds 9f2f8b5). The certificates in c carry each value too; the informational GET by p is the authoritative one, and it puts no spend on the wire."
     },
     {
       name: 'a duplicated k1',
       steps: ['merge with the same k1 given twice', 'observe the refusal'],
       requirement:
-        'a SERVICE MUST refuse a mutation that names the same k1 more than once, atomically and before burning anything - counting one note\'s value twice into a merge or split output creates money from nothing. The reference mint refuses (inside its transaction, the second burn of a duplicate finds the first already spent it, and everything rolls back); a SERVICE that instead deduplicates and proceeds at the note\'s true value conserves funds only by accident, and the grader marks it with a warning rather than a pass.'
+        'a SERVICE MUST refuse a swap with two spends that open the same Q, atomically and before burning anything - counting one note\'s value twice creates money from nothing. Notes are compared by the Q they decode to: a bearer note\'s preimage and its cw1 are one note.'
     },
     {
-      name: 'an output hash already in use',
-      steps: [
-        'rotate with h set to the id of an existing note, or to the payment hash of an invoice the SERVICE issued',
-        'observe the refusal'
-      ],
+      name: 'an output already in use',
+      steps: ['swap with a p naming an outstanding or burned note, or a pending one', 'observe the refusal'],
       requirement:
-        'a SERVICE MUST refuse p1/p2 values that collide with any note id it has ever minted or any invoice payment hash it has ever issued, before burning anything. Minting over an existing id hands the output to whoever already knows that id\'s preimage - for a pending mint invoice that is its future payer, and for a burned note it is every previous holder - or it bricks a paid mint whose settlement can no longer register under that key. A WALLET drawing fresh 32-byte secrets never collides honestly, so a collision is always adversarial. Refuse with the same reason as any dead k1: which table the id collided with is an oracle nobody is owed.'
+        'a SERVICE MUST refuse a p naming a used Q before burning anything: "already in use" for an outstanding or burned one, "pending" for a pending one. Minting over a used Q hands the output to whoever already holds its spend. A WALLET told so retries with a fresh key, and looks the old key up, keeping any value it holds.'
     },
     {
-      name: 'a split into the same hash twice',
-      steps: ['split with p2 equal to p1', 'observe the refusal'],
+      name: 'a split into the same note twice',
+      steps: ['swap with two p naming one Q, as its hex h and its cp1', 'observe the refusal'],
       requirement:
-        'a SERVICE MUST refuse a split whose two output hashes are equal - one id cannot carry two notes, so accepting it either destroys the change or double-mints a single id.'
+        'a SERVICE MUST refuse a swap whose p name one note twice - one Q cannot carry two notes.'
     }
   ]
 }
@@ -2489,7 +2815,7 @@ const threatSuite = {
       name: 'locked notes',
       status: 'proposal',
       summary:
-        'a second asset class, not a bearer variant: redemption requires an LUD-04 signature from the LUD-05/LUD-13 linkingKey registered at mint/rotate time, over the FULL redemption request (k1, p1/p2, amount/pr), so logged signatures are not replayable. Scored separately per scenario as lockedNotes, because the trades differ by note type'
+        'a second asset class, not a bearer variant: redemption requires an LUD-04 signature from the LUD-05/LUD-13 linkingKey registered at mint/rotate time, over the FULL redemption request (k1, p, amount/pr), so logged signatures are not replayable. Scored separately per scenario as lockedNotes, because the trades differ by note type'
     }
   },
   policy: {
@@ -2698,7 +3024,7 @@ const threatSuite = {
       },
       status: 'arithmetic',
       notes:
-        'The same merge with every k1 swapped for an encrypted-to-the-mint blob (option C) does not fit. max_k1s=100 is unreachable in BOTH variants under the budget - plaintext caps at 28, blobs at 15 - so C would halve the merge ceiling in exchange for nothing, per T1/T2/T3.'
+        'The same merge with every k1 swapped for an encrypted-to-the-mint blob (option C) does not fit. max_k1s=100 is unreachable in BOTH variants under the budget - plaintext caps at 28, blobs at 15 - so C would halve the merge ceiling in exchange for nothing, per T1/T2/T3. Historical since luds bea9255: a swap is a POST with its spends in the body, so no URL budget bounds it any more; a SERVICE MAY cap the k1 and p of a swap and SHOULD accept at least 20 of each.'
     },
     {
       id: 'T11',
@@ -2720,19 +3046,15 @@ const threatSuite = {
 
 // ---- vectors: the retried mutation ---------------------------------------
 
-// Every mutation in LUD-25 is a GET, and HTTP stacks retry a GET when the
-// connection they used is dropped: Go's net/http retries one that failed
-// on a reused idle connection, the JDK's HttpClient retries idempotent
-// methods with no switch to turn it off. The SERVICE therefore sees the
-// byte-identical request twice, and by the time the second arrives its
-// inputs are burned. Answering it as an already-spent input tells the
-// holder the mutation never happened, and a holder that believes that
-// discards the only copy of a secret the SERVICE really did mint a note
-// against.
+// A WALLET that loses the connection mid-request never heard the outcome,
+// so it sends the same request again, and by the time the second arrives
+// its inputs are burned. Answering it as an already-spent input tells the
+// holder the swap never happened, and a holder that believes that discards
+// the only copy of a spend the SERVICE really did mint a note against.
 //
-// Which makes "identical" a wire question, not an implementation detail:
-// two SERVICEs that draw the line differently give the same wallet two
-// different answers to the same dropped connection.
+// Which makes "the same request" a wire question, not an implementation
+// detail: two SERVICEs that draw the line differently give the same wallet
+// two different answers to the same dropped connection.
 
 const RETRY_IN_A = K1_A
 const RETRY_IN_B = K1_B
@@ -2744,12 +3066,9 @@ const sameInputs = (a, b) =>
   a.length === b.length && [...a].sort().join(',') === [...b].sort().join(',')
 
 const retryOutcome = (recorded, retry) =>
-  sameInputs(recorded.k1, retry.k1) &&
-  recorded.p1 === retry.p1 &&
-  (recorded.p2 ?? null) === (retry.p2 ?? null) &&
-  (recorded.amount ?? null) === (retry.amount ?? null)
+  sameInputs(recorded.k1, retry.k1) && recorded.p.join() === retry.p.join() && recorded.amount.join() === retry.amount.join()
     ? 'replay'
-    : 'double-spend'
+    : 'already in use'
 
 const retryCase = (name, recorded, retry, note) => ({
   name,
@@ -2759,28 +3078,26 @@ const retryCase = (name, recorded, retry, note) => ({
   ...(note ? {note} : {})
 })
 
-const ROTATE = {k1: [RETRY_IN_A], p1: RETRY_OUT}
-const SPLIT = {k1: [RETRY_IN_A], p1: RETRY_OUT, p2: RETRY_OUT_2, amount: 5000}
-const MERGE = {k1: [RETRY_IN_A, RETRY_IN_B], p1: RETRY_OUT}
+const ROTATE = {k1: [RETRY_IN_A], p: [RETRY_OUT], amount: []}
+const SPLIT = {k1: [RETRY_IN_A], p: [RETRY_OUT, RETRY_OUT_2], amount: [5000]}
+const MERGE = {k1: [RETRY_IN_A, RETRY_IN_B], p: [RETRY_OUT], amount: []}
 
 const retriedMutation = {
   version: VERSION,
   spec: SPEC,
   description:
-    'What counts as a retry of a mutation, and what is still a double-spend attempt. Every mutation in LUD-25 is a GET, and HTTP stacks retry a GET when the connection they used is dropped, so a SERVICE sees the byte-identical request twice and the second one arrives with its inputs already burned. A SERVICE that answers the retry as an already-spent input tells the holder the mutation never happened, and the holder discards the only copy of a secret the SERVICE really did mint a note against. Replaying the original success is therefore a MUST. The replay path is a read: it burns nothing, mints nothing and moves no balance, and returns the same signature or signatures. Anything that is NOT a retry and names a burned input is refused exactly as an ordinary double-spend is, with the same reason string, so no oracle appears for whoever is holding a burned secret.',
+    'What counts as a retry, and what is still a double-spend attempt. A WALLET that never heard an outcome sends the same request again, and the second one arrives with its inputs already burned. A SERVICE that answers the retry as an already-spent input tells the holder the swap never happened, and the holder discards the only copy of a spend the SERVICE really did mint a note against. Returning the original success is therefore a MUST. The retry path is a read: it burns nothing, mints nothing and moves no balance, and returns one certificate per p, fresh ones allowed. Anything that is NOT a retry and names a burned input, or a p already credited, is refused "already in use", so no oracle appears for whoever is holding a burned spend.',
   identity: [
-    'the same input k1 set, compared as a SET: a merge naming the same notes in a different order is the same merge',
-    'the same p1',
-    'the same p2, present or absent alike',
-    'the same amount, present or absent alike'
+    'the same set of input Q, compared as a SET of decoded notes: a merge naming the same notes in a different order is the same merge, and a bearer note\'s preimage and its cw1 are one input',
+    'the same p, decoded, in the same order',
+    'the same amounts, in the same order',
+    'how p and amount interleave in the body does not matter'
   ],
   provenance:
-    'Recorded, never inferred. A SERVICE links the burned inputs to the outputs they minted and matches against that. Matching on "a note exists at p1" alone would let anyone holding a burned k1 and any outstanding note id pull a success out of the SERVICE.',
+    'Recorded, never inferred. A SERVICE links the burned inputs to the outputs they minted and matches against that. Matching on "a note exists at p" alone would let anyone holding a burned k1 and any outstanding note pull a success out of the SERVICE.',
   outcomes: {
-    replay:
-      'the original success, byte for byte: the same status, the same c and c2 where the outputs had any, and no balance moved',
-    'double-spend':
-      'refused exactly as any other attempt to spend a burned secret, with the reason string unchanged'
+    replay: 'the original success: the same status, one certificate per p, and no balance moved',
+    'already in use': 'refused exactly as any other attempt to spend a burned note, or to name an outstanding p'
   },
   cases: [
     retryCase('a rotate, retried unchanged', ROTATE, {...ROTATE}),
@@ -2789,43 +3106,42 @@ const retriedMutation = {
     retryCase(
       'a merge retried with its inputs in the other order',
       MERGE,
-      {k1: [RETRY_IN_B, RETRY_IN_A], p1: RETRY_OUT},
+      {...MERGE, k1: [RETRY_IN_B, RETRY_IN_A]},
       'the inputs are a set, not a sequence: this is the same merge'
     ),
     retryCase(
-      'the same input with a different p1',
+      'the same input with a different p',
       ROTATE,
-      {k1: [RETRY_IN_A], p1: RETRY_OTHER},
-      'this is the ordinary double-spend attempt, and the existing refusal covers it unchanged'
+      {...ROTATE, p: [RETRY_OTHER]},
+      'the ordinary double-spend attempt'
     ),
-    retryCase('a split retried with a different p2', SPLIT, {...SPLIT, p2: RETRY_OTHER}),
+    retryCase('a split retried with a different last p', SPLIT, {...SPLIT, p: [RETRY_OUT, RETRY_OTHER]}),
     retryCase(
       'a split retried with a different amount',
       SPLIT,
-      {...SPLIT, amount: 6000},
-      'the same outputs for a different amount is not the same request; a SERVICE that replayed it would be asked to mint two different splits over one pair of ids'
+      {...SPLIT, amount: [6000]},
+      'the same outputs for a different amount is not the same request; a SERVICE that replayed it would be asked to mint two different splits over one set of notes'
     ),
+    retryCase('a split retried as a rotate', SPLIT, {k1: [RETRY_IN_A], p: [RETRY_OUT], amount: []}),
     retryCase(
-      'a split retried with no p2 at all',
+      'a split retried with its p in the other order',
       SPLIT,
-      {k1: [RETRY_IN_A], p1: RETRY_OUT, amount: 5000},
-      'absent is not the same as present, in either direction'
+      {...SPLIT, p: [RETRY_OUT_2, RETRY_OUT]},
+      'the order of the p decides what each is worth, so swapping them is a different request'
     ),
-    retryCase('a rotate retried with an amount added', ROTATE, {...ROTATE, amount: 5000}),
-    retryCase(
-      'a split retried with p1 and p2 swapped',
-      SPLIT,
-      {...SPLIT, p1: RETRY_OUT_2, p2: RETRY_OUT},
-      'the outputs carry different amounts, so swapping them is a different request'
-    ),
-    retryCase('a merge retried naming only one of its inputs', MERGE, {
-      k1: [RETRY_IN_A],
-      p1: RETRY_OUT
-    }),
-    retryCase('a merge retried with an extra input', MERGE, {
-      k1: [RETRY_IN_A, RETRY_IN_B, K1_C],
-      p1: RETRY_OUT
-    })
+    retryCase('a merge retried naming only one of its inputs', MERGE, {...MERGE, k1: [RETRY_IN_A]}),
+    retryCase('a merge retried with an extra input', MERGE, {...MERGE, k1: [RETRY_IN_A, RETRY_IN_B, K1_C]})
+  ],
+  melts: [
+    {name: 'a melt retried with the same pr', recorded: {k1: RETRY_IN_A, pr: 'lnbc210n1pjq'}, state: 'pending or burned by this melt', retry: {k1: RETRY_IN_A, pr: 'lnbc210n1pjq'}, outcome: 'replay', note: 'the original OK and the same verify'},
+    {name: 'a melt retried after its payment failed', recorded: {k1: RETRY_IN_A, pr: 'lnbc210n1pjq'}, state: 'outstanding again', retry: {k1: RETRY_IN_A, pr: 'lnbc210n1pjq'}, outcome: 'a new melt', note: 'the failed melt restored the note, so this is a new melt with a new verify'},
+    {name: 'the same note melted into another pr', recorded: {k1: RETRY_IN_A, pr: 'lnbc210n1pjq'}, state: 'pending', retry: {k1: RETRY_IN_A, pr: 'lnbc210n1pjz'}, outcome: 'pending'},
+    {name: 'the same note melted into another pr once burned', recorded: {k1: RETRY_IN_A, pr: 'lnbc210n1pjq'}, state: 'burned', retry: {k1: RETRY_IN_A, pr: 'lnbc210n1pjz'}, outcome: 'already in use'}
+  ],
+  mints: [
+    {name: 'a mint request retried', recorded: {comment: RETRY_OUT, amount: 21000}, retry: {comment: RETRY_OUT, amount: 21000}, outcome: 'replay', note: 'the same payRequest, Q and amount as an open mint invoice: that invoice again'},
+    {name: 'a mint request for the same Q at another amount', recorded: {comment: RETRY_OUT, amount: 21000}, retry: {comment: RETRY_OUT, amount: 42000}, outcome: 'pending'},
+    {name: 'a mint request retried by the cp1 of its bearer note', recorded: {comment: RETRY_OUT, amount: 21000}, retry: {comment: bech32mOf('cp', bearerNoteOf(hexToBytes(K1_C)).Q), amount: 21000}, outcome: 'replay', note: 'Q is compared decoded'}
   ]
 }
 

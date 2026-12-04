@@ -23,10 +23,10 @@ import {
   spendDomainOf,
   tweakSecretKey
 } from './spend.mjs'
-import {encodeCx1, freshShare, registrationMessage, signRegistration} from './share.mjs'
+import {encodeCx1, freshShare, registrationMessage, shareNoteQ, signRegistration} from './share.mjs'
 
 export {keyPathSpend}
-export {decodeCx1, encodeCx1, registrationMessage, signRegistration, verifyRegistration} from './share.mjs'
+export {decodeCx1, encodeCx1, registrationDigest, registrationMessage, shareNoteQ, signRegistration, verifyRegistration} from './share.mjs'
 
 const noteId = k1 => bytesToHex(sha256(hexToBytes(k1)))
 
@@ -62,8 +62,6 @@ const certificateMessage = (qHex, amountMsat, domain, t) =>
   t === null ? `LNURLcash:${domain}:${amountMsat}:${qHex}` : `LNURLcash:${domain}:${amountMsat}:${qHex}:${t}`
 const verifyCertificate = (qHex, amountMsat, sig, mintPubkeyHex, domain, t = null) =>
   recoversTo(signedMessageDigest(certificateMessage(qHex, amountMsat, domain, t)), sig, mintPubkeyHex)
-
-const wholeSats = msat => Math.floor(msat / 1000) * 1000
 
 // The payment hash of a BOLT-11 invoice, hex, or null: the first `p` tagged
 // field of the data part (52 data words of 5 bits).
@@ -131,7 +129,7 @@ const decodeCertificate = value => {
 
 // An x that is on no curve point: the cp1 of it names a note nobody could
 // ever spend, which LUD-25 has a SERVICE refuse wherever a cp1 goes. Probed
-// only as a mint comment, before any invoice exists: as a p1 it would
+// only as a mint comment, before any invoice exists: as a p it would
 // destroy the note under grade on a mint that got it wrong.
 const OFF_CURVE_CP1 = (() => {
   for (let i = 1; ; i++) {
@@ -270,60 +268,42 @@ export const invoiceAmountMsat = pr => {
   return Number.isInteger(msat) ? msat : null
 }
 
-// The LUD-25 fee formula, msat-exact. The proportional term is split so it
-// cannot overflow at realistic amounts - see the fees vectors.
+// The LUD-25 fee formula, msat-exact (luds 67fbf61): a mint of `gross`
+// msat credits gross - base - floor(gross * ppm / 1e6). The proportional
+// term is split so it cannot overflow at realistic amounts.
 const proportionalFee = (gross, ppm) =>
   Math.floor(gross / 1e6) * ppm + Math.floor(((gross % 1e6) * ppm) / 1e6)
-// The credit is rounded down to whole satoshis (luds fd80cdd).
-export const applyMintFee = (gross, fee) => {
-  const net = gross - (fee?.baseFeeMsat ?? 0) - proportionalFee(gross, fee?.feePpm ?? 0)
-  return net <= 0 ? 0 : Math.floor(net / 1000) * 1000
+export const applyMintFee = (gross, fee) => gross - (fee?.baseFeeMsat ?? 0) - proportionalFee(gross, fee?.feePpm ?? 0)
+
+// No note is worth less than this: a mint or swap that would credit less is
+// refused as "insufficient value".
+const MIN_NOTE_MSAT = 1000
+
+// lnurlcash.fees, {"base_msat", "ppm"} (luds 3751008), out of a mint
+// payRequest or a withdrawRequest, as {baseFeeMsat, feePpm}: null where it
+// is missing or is not two non-negative integers, ppm under a million.
+export const readFees = response => {
+  const fees = response?.lnurlcash?.fees
+  if (fees === null || typeof fees !== 'object') return null
+  const {base_msat: base, ppm} = fees
+  if (!Number.isSafeInteger(base) || base < 0 || !Number.isSafeInteger(ppm) || ppm < 0 || ppm >= 1_000_000) return null
+  return {baseFeeMsat: base, feePpm: ppm}
+}
+const feeText = fee => `${fee.baseFeeMsat} msat + ${fee.feePpm} ppm`
+
+// The smallest amount a payRequest takes that credits at least 1000 msat
+// under `fee`, or null if none does.
+const mintableAmount = (pay, fee) => {
+  let amount = Math.max(Number(pay.minSendable) || 0, MIN_NOTE_MSAT)
+  if (fee) amount = Math.max(amount, Math.ceil((MIN_NOTE_MSAT + fee.baseFeeMsat) / (1 - fee.feePpm / 1e6)))
+  while (applyMintFee(amount, fee) < MIN_NOTE_MSAT) amount++
+  return amount <= pay.maxSendable ? amount : null
 }
 
-// "Mint fees: <base>,<ppm>[,<address fee>...]" anywhere in a text/plain
-// entry, its values plain base-10 integers ending at whitespace (luds
-// 92e430f), the base a multiple of 1000 (luds fd80cdd). The third value is
-// LUD-26's address fee per registration.
-const MINT_FEES_TOKEN = /Mint fees:\s*(\S*)/
-const plainInteger = value =>
-  /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null
-
-// What a payRequest's metadata advertises, exactly as fees.json reads it:
-// `fee` is {baseFeeMsat, feePpm, addressFeeMsat} or null (fee-free, silent
-// or unparseable), `unknown` says a token was there and did not parse, and
-// `entry` is the text the token was found in.
-export const readFeeAdvertisement = metadata => {
-  const none = {fee: null, unknown: false, entry: null}
-  let entries
-  try {
-    entries = JSON.parse(metadata)
-  } catch {
-    return none
-  }
-  if (!Array.isArray(entries)) return none
-  for (const entry of entries) {
-    if (!Array.isArray(entry) || entry[0] !== 'text/plain' || typeof entry[1] !== 'string') continue
-    const match = entry[1].match(MINT_FEES_TOKEN)
-    if (!match) continue
-    const values = match[1].split(',')
-    const baseFeeMsat = plainInteger(values[0] ?? '')
-    const feePpm = plainInteger(values[1] ?? '')
-    // base_fee_msat MUST be a multiple of 1000 (luds fd80cdd)
-    if (baseFeeMsat === null || feePpm === null || feePpm >= 1_000_000 || baseFeeMsat % 1000 !== 0) {
-      return {fee: null, unknown: true, entry: entry[1]}
-    }
-    const addressFeeMsat = values.length > 2 ? plainInteger(values[2]) : null
-    if (baseFeeMsat === 0 && feePpm === 0 && !addressFeeMsat) return {fee: null, unknown: false, entry: entry[1]}
-    return {fee: {baseFeeMsat, feePpm, addressFeeMsat}, unknown: false, entry: entry[1]}
-  }
-  return none
-}
-
-// The LUD-25 fee advertisement, parsed from payRequest metadata: null for
-// a fee-free (or silent) mint. The grader needs it because the spec's fee
-// algebra changes what a compliant split and merge return. Carries LUD-26's
-// addressFeeMsat too, null where registering is free.
-export const parseAdvertisedMintFee = metadata => readFeeAdvertisement(metadata).fee
+// A payRequest is a mint payRequest when it carries a lnurlcash object and
+// a commentAllowed of at least 64 (luds 3751008).
+const isMintPayRequest = pay =>
+  pay?.lnurlcash !== null && typeof pay?.lnurlcash === 'object' && Number.isFinite(pay.commentAllowed) && pay.commentAllowed >= 64
 
 // Resolves what the user typed - a Lightning Address, a bare domain, or a
 // URL - to the payRequest URL to grade.
@@ -372,31 +352,46 @@ export const gradeMint = async (payUrl, report, {registeredAddress = false} = {}
   })
   if (!pay) return
 
-  await report.check('advertises a withdrawLink (LUD-25)', async () => {
+  // Every field LUD-25 and LUD-26 add to another LUD's response sits in
+  // one lnurlcash object (luds 3751008).
+  const cash = pay.lnurlcash !== null && typeof pay.lnurlcash === 'object' ? pay.lnurlcash : {}
+  await report.check('carries a lnurlcash object (LUD-25)', async () => {
     assert(
-      typeof pay.withdrawLink === 'string',
-      'no withdrawLink - this is an ordinary payRequest, not an LNURLcash mint'
+      pay.lnurlcash !== null && typeof pay.lnurlcash === 'object' && !Array.isArray(pay.lnurlcash),
+      typeof pay.withdrawLink === 'string'
+        ? 'withdrawLink, mintPubkey and fees sit at the top level - since luds 3751008 they are in one lnurlcash object, and a WALLET finds no mint here'
+        : 'no lnurlcash object - this is an ordinary payRequest, not an LNURLcash mint'
     )
-    const link = pay.withdrawLink.trim()
-    assert(
-      !/^lnurl1/i.test(link),
-      'withdrawLink is bech32-encoded - LUD-25 wants the raw URL, not an LNURL'
-    )
-    // Both forms are in the wild: lnurl-mint emits the plain https:// URL
-    // (as the spec's own diagram does), moneyer the lnurlw:// LUD-17 form.
-    // Either is a raw, non-bech32 URL; a WALLET has to take both.
+    if (!registeredAddress) {
+      assert(
+        isMintPayRequest(pay),
+        `commentAllowed is ${JSON.stringify(pay.commentAllowed)} - a mint payRequest is one with a lnurlcash object and a commentAllowed of at least 64, so the comment can name the note`
+      )
+    }
+    return Object.keys(pay.lnurlcash).join(', ')
+  })
+
+  let withdrawLink = null
+  await report.check('advertises lnurlcash.withdrawLink (LUD-25)', async () => {
+    assert(typeof cash.withdrawLink === 'string', 'no lnurlcash.withdrawLink - a WALLET cannot tell where the notes it mints are redeemed')
+    const link = cash.withdrawLink.trim()
+    assert(!/^lnurl1/i.test(link), 'withdrawLink is bech32-encoded - LUD-25 wants the raw URL, not an LNURL')
     const form = /^lnurlw:\/\//i.test(link) ? 'lnurlw:// form' : 'plain URL form'
-    assert(
-      /^(lnurlw|https?):\/\//i.test(link),
-      `withdrawLink has an unexpected scheme: ${link}`
-    )
+    assert(/^(lnurlw|https?):\/\//i.test(link), `withdrawLink has an unexpected scheme: ${link}`)
     assert(isAllowedUrl(fromLud17(link)), `withdrawLink is not fetchable: ${link}`)
+    withdrawLink = fromLud17(link)
+    // A Lightning Address's domain is its withdrawLink's (luds 2551fbd):
+    // a WALLET refuses to register where the two differ.
+    if (new URL(payUrl).pathname.startsWith('/.well-known/lnurlp/')) {
+      const own = spendDomainOf(payUrl)
+      const linked = spendDomainOf(withdrawLink)
+      assert(own === linked, `served at ${own} with a withdrawLink on ${linked} - a Lightning Address's domain MUST equal its withdrawLink's, and a WALLET will not register here`)
+    }
     // luds fd80cdd: the https:// URL (http:// for an onion service); a
     // WALLET still accepts lnurlw://, so this is not a failure
     if (form === 'lnurlw:// form') {
       throw soft(`${link} (${form}) - withdrawLink is the https:// URL of the withdrawRequest endpoint since luds fd80cdd; wallets still accept lnurlw://`)
     }
-    // loopback is development, as LUD-17 resolution treats it here too
     const linkHost = /^http:\/\//i.test(link) ? new URL(link).hostname.toLowerCase() : null
     if (linkHost && !linkHost.endsWith('.onion') && !['localhost', '127.0.0.1', '0.0.0.0', '[::1]'].includes(linkHost)) {
       throw soft(`${link} - plain http:// is for an onion service only`)
@@ -404,59 +399,51 @@ export const gradeMint = async (payUrl, report, {registeredAddress = false} = {}
     return `${link} (${form})`
   })
 
-  // a LUD-26 Lightning Address is not the mint payRequest; mint@ is
-  if (!registeredAddress) await report.check('publishes mintPubkey on the mint payRequest (LUD-25)', async () => {
+  await report.check('publishes lnurlcash.mintPubkey (LUD-25)', async () => {
     assert(
-      isCompressedPubkey(pay.mintPubkey),
-      `no 33-byte compressed mintPubkey (got ${JSON.stringify(pay.mintPubkey)}) - a SERVICE MUST publish it in its mint payRequest, so a WALLET knows the key before it pays (luds fd80cdd)`
+      isCompressedPubkey(cash.mintPubkey),
+      `no 33-byte compressed lnurlcash.mintPubkey (got ${JSON.stringify(cash.mintPubkey)}) - a SERVICE MUST publish it, so a WALLET knows the key before it pays`
     )
-    return pay.mintPubkey
+    return cash.mintPubkey
   })
 
-  await report.check('metadata parses, and any fee advertisement is valid', async () => {
-    const entries = JSON.parse(pay.metadata)
-    assert(Array.isArray(entries), 'metadata is not an array')
-    const {fee, unknown, entry} = readFeeAdvertisement(pay.metadata)
-    if (entry === null) return 'no fee advertised (fee-free)'
+  let fee = null
+  await report.check('advertises lnurlcash.fees (LUD-25)', async () => {
+    fee = readFees(pay)
     assert(
-      !unknown,
-      `malformed fee entry: ${JSON.stringify(entry)} - "Mint fees: <base_fee_msat>,<fee_ppm>[,<address_fee_msat>]", plain integers, ppm under 1000000`
+      fee,
+      `lnurlcash.fees is ${JSON.stringify(cash.fees)} - a SERVICE MUST advertise {"base_msat": integer, "ppm": integer}, so a WALLET knows what a mint credits before asking for an invoice${/Mint fees:/.test(pay.metadata ?? '') ? ' (the Mint fees metadata token is gone since luds 3751008)' : ''}`
     )
-    if (fee === null) return 'an explicit zero fee (fee-free)'
-    const values = entry.match(MINT_FEES_TOKEN)[1].split(',')
-    const mintPart = `${fee.baseFeeMsat} msat + ${fee.feePpm} ppm`
-    if (values.length > 2 && fee.addressFeeMsat === null && values[2] !== '0') {
-      throw soft(
-        `${mintPart}, and a third value ${JSON.stringify(values[2])} that is no address fee - a WALLET reads registering as free and refuses any registration invoice`
-      )
-    }
-    return fee.addressFeeMsat ? `${mintPart}, address fee ${fee.addressFeeMsat} msat` : mintPart
+    return feeText(fee)
   })
 
+  // The smallest amount this mint credits a note for; every quote below
+  // asks for it, so nothing is refused as "insufficient value" by accident.
+  const amount = mintableAmount(pay, fee)
 
   let verifyUrl
-  await report.check('issues an invoice for the amount requested', async () => {
-    const amount = Math.max(pay.minSendable, 1000)
+  await report.check('issues an invoice quoting what it will credit', async () => {
+    assert(amount !== null, `no amount between minSendable and maxSendable credits at least ${MIN_NOTE_MSAT} msat under ${fee ? feeText(fee) : 'its fees'}`)
     const url = new URL(pay.callback)
     url.searchParams.set('amount', String(amount))
-    // A mint advertising comment protection requires a named quote (see
-    // docs/COMMENT-IS-MANDATORY.md), so the plain LUD-06 request an
-    // ordinary wallet would send is refused there by design. Name it the
-    // way a LUD-25 wallet does, or this check grades the mandate rather
-    // than the invoice.
-    if (Number.isFinite(pay.commentAllowed) && pay.commentAllowed >= 64) {
-      url.searchParams.set('comment', noteId(bytesToHex(randomBytes(32))))
-    }
+    // A mint payRequest refuses a quote that names no note, so name one the
+    // way a LUD-25 wallet does. An address picks the note itself.
+    if (!registeredAddress) url.searchParams.set('comment', encodeCp1(schnorr.getPublicKey(secp256k1.utils.randomSecretKey())))
     const body = await get(url)
     assert(body.status !== 'ERROR', `refused: ${body.reason}`)
     assert(typeof body.pr === 'string', 'no pr in the response')
     const invoiced = invoiceAmountMsat(body.pr)
-    if (invoiced !== null) {
-      assert(
-        invoiced === amount,
-        `asked for ${amount} msat, invoiced ${invoiced} msat`
-      )
+    if (invoiced !== null) assert(invoiced === amount, `asked for ${amount} msat, invoiced ${invoiced} msat`)
+    const credit = body.lnurlcash?.credit
+    assert(
+      Number.isSafeInteger(credit),
+      `no lnurlcash.credit (got ${JSON.stringify(credit)}) - every mint invoice quotes what its note will be worth, and a WALLET shows it before paying (luds 3751008)`
+    )
+    if (fee) {
+      const formula = applyMintFee(amount, fee)
+      assert(credit >= formula, `quotes a credit of ${credit} msat for ${amount} msat, below the ${formula} its fees promise - a quote MAY be higher than fees give, never lower`)
     }
+    assert(credit >= MIN_NOTE_MSAT && credit <= amount, `quotes a credit of ${credit} msat for ${amount} msat paid`)
     if (body.verify) {
       assert(isAllowedUrl(body.verify), `verify URL is not fetchable: ${body.verify}`)
       // luds fd80cdd: every verify URL is unguessable, never derived from pr
@@ -468,38 +455,64 @@ export const gradeMint = async (payUrl, report, {registeredAddress = false} = {}
       )
       verifyUrl = body.verify
     }
-    return `${amount} msat${body.verify ? ', with LUD-21 verify' : ''}`
+    return `${amount} msat, credit ${credit} msat${body.verify ? ', with LUD-21 verify' : ''}`
+  })
+
+  // A mint invoice that would credit less than 1000 msat is refused before
+  // it exists (luds 9f2f8b5).
+  await report.check('refuses an invoice that would credit under 1000 msat, as "insufficient value"', async () => {
+    if (!fee) throw soft('no fees to work the credit out from')
+    let small = Math.max(pay.minSendable, 1)
+    if (applyMintFee(small, fee) >= MIN_NOTE_MSAT) throw soft(`minSendable ${pay.minSendable} msat already credits ${applyMintFee(small, fee)} msat`)
+    while (applyMintFee(small + 1, fee) < MIN_NOTE_MSAT) small++
+    const url = new URL(pay.callback)
+    url.searchParams.set('amount', String(small))
+    if (!registeredAddress) url.searchParams.set('comment', encodeCp1(schnorr.getPublicKey(secp256k1.utils.randomSecretKey())))
+    const body = await get(url)
+    assert(body.status === 'ERROR' && !body.pr, `issued an invoice of ${small} msat, which ${feeText(fee)} leaves at ${applyMintFee(small, fee)} msat`)
+    assert(body.reason === 'insufficient value', `refused as ${JSON.stringify(body.reason)}, not exactly "insufficient value"`)
+    return `${small} msat refused`
   })
 
   await report.check('verify serves no secret before settlement', async () => {
-    // The payment preimage is safe from bearer-note use once comment-bound,
-    // but it is still a settlement proof and must not exist before payment.
     if (!verifyUrl) throw soft('no LUD-21 verify URL to probe')
     const body = await get(verifyUrl)
     assert(body.status !== 'ERROR', `refused its own verify URL: ${body.reason}`)
-    assert(
-      body.settled === false,
-      `an invoice nothing has paid reports settled: ${JSON.stringify(body.settled)}`
-    )
-    assert(
-      body.preimage == null,
-      'served a payment preimage before the invoice settled'
-    )
+    assert(body.settled === false, `an invoice nothing has paid reports settled: ${JSON.stringify(body.settled)}`)
+    assert(body.preimage == null, 'served a payment preimage before the invoice settled')
     return 'settled: false, no preimage'
   })
 
-  await report.check('reports an unknown note distinguishably', async () => {
-    const withdrawUrl = pay.withdrawLink ? fromLud17(pay.withdrawLink) : ''
-    if (!withdrawUrl) throw soft('no withdrawLink to probe')
-    const url = new URL(withdrawUrl)
+  await report.check('reports an unknown note as "unknown note"', async () => {
+    if (!withdrawLink) throw soft('no withdrawLink to probe')
+    const answers = []
+    for (const [key, value] of [
+      ['p', encodeCp1(schnorr.getPublicKey(secp256k1.utils.randomSecretKey()))],
+      ['k1', bytesToHex(randomBytes(32))]
+    ]) {
+      const url = new URL(withdrawLink)
+      url.searchParams.set(key, value)
+      const body = await get(url)
+      assert(body.status === 'ERROR', `a note that cannot exist was answered: ${JSON.stringify(body).slice(0, 120)}`)
+      assert(
+        body.reason === 'unknown note',
+        `reason ${JSON.stringify(body.reason)} by ${key} - a note SERVICE never credited is answered exactly "unknown note", the fixed string a WALLET and a LUD-26 recovery scan act on`
+      )
+      answers.push(key)
+    }
+    return `"unknown note" by ${answers.join(' and by ')}`
+  })
+
+  // A k1 at a pay callback is an internal transfer, which LUD-26 allows only
+  // as a POST to a registered username's Lightning Address (luds f3440f5).
+  await report.check('refuses a k1 at its pay callback', async () => {
+    if (amount === null) throw soft('no amount to ask for')
+    const url = new URL(pay.callback)
+    url.searchParams.set('amount', String(amount))
     url.searchParams.set('k1', bytesToHex(randomBytes(32)))
+    if (!registeredAddress) url.searchParams.set('comment', encodeCp1(schnorr.getPublicKey(secp256k1.utils.randomSecretKey())))
     const body = await get(url)
-    assert(body.status === 'ERROR', `a note that cannot exist was accepted: ${JSON.stringify(body).slice(0, 120)}`)
-    assert(typeof body.reason === 'string' && body.reason.length > 0, 'ERROR carried no reason')
-    assert(
-      body.reason === 'unknown note',
-      `reason ${JSON.stringify(body.reason)} - a note SERVICE never credited MUST be answered exactly "unknown note" (luds fd80cdd), the fixed string a WALLET and a LUD-26 recovery scan act on`
-    )
+    assert(body.status === 'ERROR' && !body.pr, `answered a pay callback carrying a k1 with ${JSON.stringify(body).slice(0, 120)} - SERVICE MUST refuse a k1 at any pay callback but an internal transfer's POST`)
     return body.reason
   })
 
@@ -691,8 +704,7 @@ export const gradeMint = async (payUrl, report, {registeredAddress = false} = {}
   //   before any invoice exists. For an `h` probe the same hash is therefore
   //   carried in both fields.
   await report.check('requires comment-bound minting and honours the mintToHash extension', async () => {
-    const amount = Math.max(pay.minSendable, 1000)
-
+    assert(amount !== null, 'no amount credits a note at all')
     assert(
       Number.isFinite(pay.commentAllowed) && pay.commentAllowed >= 64,
       `minting payRequest must advertise commentAllowed: 64, got ${JSON.stringify(pay.commentAllowed)}`
@@ -770,17 +782,23 @@ export const gradeMint = async (payUrl, report, {registeredAddress = false} = {}
     }
 
     // A quote is not a note. Crediting one before its invoice settles
-    // would hand out money for nothing.
-    const withdrawUrl = pay.withdrawLink ? fromLud17(pay.withdrawLink) : null
-    if (withdrawUrl) {
+    // would hand out money for nothing; the Q an open mint invoice names is
+    // pending, worth 0 at the informational GET (luds 4c4719b).
+    if (withdrawLink) {
       for (const spelling of probed) {
-        const probe = new URL(withdrawUrl)
-        probe.searchParams.set('k1', named[spelling].secret)
+        const probe = new URL(withdrawLink)
+        probe.searchParams.set('p', named[spelling].h)
         const early = await get(probe)
         assert(
-          early.status === 'ERROR',
-          'the note exists before anything paid for it - a quote is not a note'
+          early.status === 'ERROR' || !(Number(early.maxWithdrawable) > 0),
+          'the note holds value before anything paid for it - a quote is not a note'
         )
+        if (spelling === 'comment') {
+          assert(
+            early.status !== 'ERROR' && early.maxWithdrawable === 0,
+            `the note an open mint invoice names answered ${JSON.stringify(early).slice(0, 120)} - it is pending, and the informational GET answers it worth 0`
+          )
+        }
       }
     }
 
@@ -875,26 +893,48 @@ export const gradeMint = async (payUrl, report, {registeredAddress = false} = {}
       problems.push('the payRequest advertises mintToHash and the mint address document does not')
     }
 
-    // The same output id asked for twice. The amount differs, so a mint
-    // that answers an identical repeat with the original invoice cannot
-    // hide behind that: this is genuinely two payments pointed at one id,
-    // and whichever settles first takes it. Soft, because the draft says
-    // nothing here and the refusal is an inference from the collision
-    // rule the withdraw callback already enforces.
+    // The same request again is a retry, answered with the original
+    // invoice; the same note at another amount is a second payment pointed
+    // at a pending Q, refused as exactly "pending" (luds 4c4719b).
+    const retried = await quoteAt('comment', named.comment.h)
+    assert(
+      retried.status !== 'ERROR' && retried.pr === bound.comment.pr,
+      `a retried mint request answered ${JSON.stringify(retried).slice(0, 120)} - a repeat of an open mint invoice's request returns that invoice`
+    )
     const otherAmount = Math.min(pay.maxSendable, amount * 2)
     if (otherAmount !== amount) {
-      for (const spelling of probed) {
-        if (spelling === 'h' && !hClaimed) continue
-        const twice = await quoteAt(spelling, named[spelling].h, otherAmount)
-        if (twice.status !== 'ERROR') {
-          problems.push(
-            `issued a second quote against an output already named by ${spelt(spelling)} - whichever payment settles first takes the id, and the other payer has bought nothing`
-          )
+      const twice = await quoteAt('comment', named.comment.h, otherAmount)
+      assert(
+        twice.status === 'ERROR' && !twice.pr && twice.reason === 'pending',
+        `a second invoice for a note an open one names answered ${JSON.stringify(twice).slice(0, 120)} - its Q is pending, refused as exactly "pending"; whichever payment settled first would take it`
+      )
+      if (hClaimed) {
+        const viaH = await quoteAt('h', named.h.h, otherAmount)
+        if (viaH.status !== 'ERROR') {
+          problems.push(`issued a second quote against an output already named by ${spelt('h')}`)
         }
       }
     }
     if (problems.length > 0) throw soft(problems.join('; '))
-    return `named by ${probed.join(' and ')}; claimed by ${claimedBy.join(', ')}; bound a quote to a hash of the runner's own secret and to a cp1, and refused five malformed ones as the draft requires`
+    return `named by ${probed.join(' and ')}; claimed by ${claimedBy.join(', ')}; bound a quote to a hash of the runner's own secret and to a cp1, replayed its retry, refused a second quote as "pending" and five malformed ones`
+  })
+
+  // LUD-26 has a SERVICE serve its mint payRequest at mint@ and at _@, so a
+  // WALLET reaches the mint from the domain alone (luds f3440f5).
+  await report.check('serves the mint payRequest at mint@ and _@ (LUD-26)', async () => {
+    const origin = new URL(payUrl).origin
+    const missing = []
+    for (const name of ['mint', '_']) {
+      let body
+      try {
+        body = await get(lnurlpUrl(origin, name))
+      } catch (err) {
+        body = {reason: err.message}
+      }
+      if (!isMintPayRequest(body) || fromLud17(String(body.lnurlcash.withdrawLink ?? '')) !== withdrawLink) missing.push(`${name}@ (${JSON.stringify(body).slice(0, 80)})`)
+    }
+    if (missing.length > 0) throw soft(`no mint payRequest with this withdrawLink at ${missing.join(' or ')} - LUD-26 serves it at both; a SERVICE implementing only LUD-25 need not`)
+    return 'both'
   })
 
   // The payRequest, with the mint address the checks above fetched hung
@@ -966,47 +1006,35 @@ const gradeAddressRules = async (payUrl, pay, report, {mintPay = null} = {}) => 
   await report.check('a Lightning Address sets no commentAllowed (LUD-26)', async () => {
     assert(
       pay.commentAllowed === undefined || pay.commentAllowed === 0 || pay.commentAllowed === null,
-      `advertises commentAllowed: ${JSON.stringify(pay.commentAllowed)} - an address mints into its share's next key, so a comment never reaches the WALLET and can never select the note`
+      `advertises commentAllowed: ${JSON.stringify(pay.commentAllowed)} - an address mints into its share's next key, so it is no mint payRequest and MUST NOT set it`
     )
     return 'no commentAllowed'
   })
 
-  await report.check('a Lightning Address takes a payment that names no note', async () => {
-    const amount = Math.max(pay.minSendable, 1000)
-    const url = new URL(pay.callback)
-    url.searchParams.set('amount', String(amount))
-    const body = await get(url)
-    assert(
-      body.status !== 'ERROR' && typeof body.pr === 'string',
-      `refused a plain LUD-16 payment: ${body.reason} - an address picks the note itself, so every ordinary wallet must be able to pay it`
-    )
-    const invoiced = invoiceAmountMsat(body.pr)
-    if (invoiced !== null) assert(invoiced === amount, `asked for ${amount} msat, invoiced ${invoiced} msat`)
-    return `${amount} msat, no comment`
-  })
-
-  await report.check("a Lightning Address carries mint@'s withdrawLink and Mint fees (LUD-26)", async () => {
+  await report.check("a Lightning Address carries mint@'s lnurlcash object (LUD-26)", async () => {
     let mint = mintPay
     if (!mint) {
       mint = await get(lnurlpUrl(origin, 'mint'))
       assert(
-        mint.tag === 'payRequest' && typeof mint.withdrawLink === 'string',
-        `mint@ serves no mint payRequest (${JSON.stringify(mint).slice(0, 120)}) - LUD-26 has a SERVICE serve it there, so a WALLET finds the withdrawLink and fees from the domain alone`
+        isMintPayRequest(mint),
+        `mint@ serves no mint payRequest (${JSON.stringify(mint).slice(0, 120)}) - LUD-26 has a SERVICE serve it there, so a WALLET reaches the mint from the domain alone`
       )
     }
-    assert(typeof pay.withdrawLink === 'string', 'no withdrawLink - a WALLET cannot tell which mint the address credits')
+    const own = pay.lnurlcash ?? {}
+    const mints = mint.lnurlcash
+    assert(typeof own.withdrawLink === 'string', 'no lnurlcash.withdrawLink - a WALLET cannot tell which mint the address credits')
     assert(
-      fromLud17(pay.withdrawLink.trim()) === fromLud17(mint.withdrawLink.trim()),
-      `withdrawLink ${pay.withdrawLink} is not mint@'s ${mint.withdrawLink} - a payer would take the address for another mint and never transfer internally`
+      fromLud17(own.withdrawLink.trim()) === fromLud17(String(mints.withdrawLink).trim()),
+      `withdrawLink ${own.withdrawLink} is not mint@'s ${mints.withdrawLink} - a payer would take the address for another mint and never transfer internally`
     )
-    const own = readFeeAdvertisement(pay.metadata).fee
-    const mints = readFeeAdvertisement(mint.metadata).fee
-    const mintPart = fee => `${fee?.baseFeeMsat ?? 0} msat + ${fee?.feePpm ?? 0} ppm`
+    assert(own.mintPubkey === mints.mintPubkey, `mintPubkey ${own.mintPubkey} is not mint@'s ${mints.mintPubkey}`)
+    const ownFee = readFees(pay)
+    const mintFee = readFees(mint)
     assert(
-      (own?.baseFeeMsat ?? 0) === (mints?.baseFeeMsat ?? 0) && (own?.feePpm ?? 0) === (mints?.feePpm ?? 0),
-      `advertises Mint fees of ${mintPart(own)} where mint@ advertises ${mintPart(mints)} - the note credited is the payment minus mint@'s fees, so a payer is told the wrong value`
+      ownFee && mintFee && ownFee.baseFeeMsat === mintFee.baseFeeMsat && ownFee.feePpm === mintFee.feePpm,
+      `advertises fees ${JSON.stringify(own.fees)} where mint@ advertises ${JSON.stringify(mints.fees)} - the address carries the same lnurlcash object as the mint payRequest`
     )
-    return `${pay.withdrawLink}, ${mintPart(mints)}`
+    return `${own.withdrawLink}, ${feeText(mintFee)}`
   })
 
   await report.check('a +tag pays the same Lightning Address (LUD-26)', async () => {
@@ -1014,11 +1042,11 @@ const gradeAddressRules = async (payUrl, pay, report, {mintPay = null} = {}) => 
     const tagged = await get(lnurlpUrl(origin, `${username}+conformance`))
     assert(
       tagged.tag === 'payRequest',
-      `${username}+conformance answered ${JSON.stringify(tagged).slice(0, 120)} - LUD-16 lets a payer add a +tag, and LUD-26 credits it to the same share`
+      `${username}+conformance answered ${JSON.stringify(tagged).slice(0, 120)} - LUD-16 lets a payer add a +tag, and LUD-26 strips it`
     )
     assert(
-      typeof tagged.withdrawLink === 'string' && fromLud17(tagged.withdrawLink) === fromLud17(pay.withdrawLink ?? ''),
-      `${username}+conformance carries another withdrawLink: ${tagged.withdrawLink}`
+      typeof tagged.lnurlcash?.withdrawLink === 'string' && fromLud17(tagged.lnurlcash.withdrawLink) === fromLud17(pay.lnurlcash?.withdrawLink ?? ''),
+      `${username}+conformance carries another withdrawLink: ${tagged.lnurlcash?.withdrawLink}`
     )
     return `${username}+conformance serves the same address`
   })
@@ -1062,9 +1090,10 @@ const gradeAddressRules = async (payUrl, pay, report, {mintPay = null} = {}) => 
 export const gradeRegistration = async (mintInput, report, {username: chosen} = {}) => {
   const mintUrl = resolveMint(mintInput)
   const origin = new URL(mintUrl).origin
-  const domain = new URL(mintUrl).hostname.toLowerCase()
+  const domain = spendDomainOf(mintUrl)
   const username = (chosen ?? `conformance${bytesToHex(randomBytes(4))}`).toLowerCase()
   const addressUrl = lnurlpUrl(origin, username)
+  const checkUrl = cx1 => `${lnurlpUrl(origin, 'mint')}?cx1=${cx1}`
   const mutations = []
   const mutate = async (method, url, form) => {
     const response = await call(method, url, {form, headers: {origin: 'https://wallet.example'}})
@@ -1072,24 +1101,29 @@ export const gradeRegistration = async (mintInput, report, {username: chosen} = 
     return response
   }
   const proof = (action, share, name = username, cx1 = share.cx1) =>
-    signRegistration(registrationMessage(action, domain, name, action === 'unregister' ? null : cx1), share.secretKey)
+    signRegistration(action, registrationMessage(action, domain, name, action === 'unregister' ? null : cx1), share.secretKey)
   const register = (share, name = username, sig = proof('register', share, name)) =>
     mutate('POST', lnurlpUrl(origin, name), {cx1: share.cx1, sig})
+  const update = (from, to, name = username) =>
+    mutate('PUT', lnurlpUrl(origin, name), {cx1: to.cx1, sig: proof('update', from, name, to.cx1), newsig: proof('register', to, name)})
 
   let mintPay
-  let addressFeeMsat = null
-  await report.check('mint@ serves the mint payRequest and its address fee (LUD-26)', async () => {
+  await report.check('serves the mint payRequest at mint@ and _@ (LUD-26)', async () => {
     mintPay = await get(lnurlpUrl(origin, 'mint'))
     assert(
-      mintPay.tag === 'payRequest' && typeof mintPay.withdrawLink === 'string',
-      `mint@${new URL(mintUrl).host} answered ${JSON.stringify(mintPay).slice(0, 120)} - LUD-26 has a SERVICE serve its mint payRequest there, so a WALLET learns the address fee before registering`
+      isMintPayRequest(mintPay),
+      `mint@${new URL(mintUrl).host} answered ${JSON.stringify(mintPay).slice(0, 120)} - LUD-26 has a SERVICE serve its mint payRequest there, so a WALLET reaches the mint from the domain alone`
     )
-    const {fee, unknown} = readFeeAdvertisement(mintPay.metadata)
-    assert(!unknown, 'its Mint fees entry does not parse, so a WALLET cannot tell what registering costs')
-    addressFeeMsat = fee?.addressFeeMsat ?? null
-    return addressFeeMsat ? `address fee ${addressFeeMsat} msat` : 'registering is free'
+    const linked = spendDomainOf(fromLud17(String(mintPay.lnurlcash.withdrawLink)))
+    assert(linked === domain, `mint@${domain}'s withdrawLink is on ${linked} - a WALLET MUST NOT register where the two differ`)
+    const underscore = await get(lnurlpUrl(origin, '_'))
+    assert(
+      isMintPayRequest(underscore) && underscore.lnurlcash.withdrawLink === mintPay.lnurlcash.withdrawLink,
+      `_@ answered ${JSON.stringify(underscore).slice(0, 120)} - LUD-26 serves the mint payRequest at LUD-16's default identifier too`
+    )
+    return `mint@ and _@, withdrawLink on ${linked}`
   })
-  if (!mintPay || mintPay.tag !== 'payRequest') return
+  if (!isMintPayRequest(mintPay)) return
 
   await report.check('answers "unknown user" for a free username (LUD-26)', async () => {
     const response = await call('GET', addressUrl)
@@ -1129,26 +1163,48 @@ export const gradeRegistration = async (mintInput, report, {username: chosen} = 
   const first = freshShare()
   const second = freshShare()
 
+  // The check finds a share's username from its cx1 alone (luds edaecdf).
+  const checkAnswers = async (cx1, expected, why) => {
+    const response = await call('GET', checkUrl(cx1))
+    const body = response.body ?? {}
+    const ok = expected.username ? body.status === 'OK' && body.username === expected.username : refusedWith(response, expected.reason)
+    assert(ok, `the check of ${why} answered ${describe(response)}, not ${expected.username ? `{"status": "OK", "username": "${expected.username}"}` : `exactly "${expected.reason}"`}`)
+  }
+  await report.check('answers the cx1 check of a share it never saw "unknown cx1" (LUD-26)', async () => {
+    await checkAnswers(first.cx1, {reason: 'unknown cx1'}, 'a fresh cx1')
+    return 'unknown cx1'
+  })
+
+  await report.check('answers PUT and DELETE for a free username "unknown user" (LUD-26)', async () => {
+    const put = await update(first, second)
+    assert(refusedWith(put, 'unknown user'), `a PUT for ${username}, free, answered ${describe(put)} - exactly "unknown user"`)
+    const del = await mutate('DELETE', addressUrl, {sig: '00'.repeat(64)})
+    assert(refusedWith(del, 'unknown user'), `a DELETE for ${username}, free, answered ${describe(del)} - exactly "unknown user", without checking its sig`)
+    return 'unknown user, both'
+  })
+
   await report.check('refuses a registration proof that does not bind its key, domain and cx1', async () => {
     const stranger = freshShare()
+    const legacy = `LNURLcash:register:${domain}:${username}:${first.cx1}`
     const probes = [
-      ['signed by a key that is not the cx1\'s', proof('register', stranger, username, first.cx1)],
-      ['signed for another domain', signRegistration(registrationMessage('register', `not-${domain}`, username, first.cx1), first.secretKey)],
+      ["signed by a key that is not the cx1's", proof('register', stranger, username, first.cx1)],
+      ['signed for another domain', signRegistration('register', registrationMessage('register', `not-${domain}`, username, first.cx1), first.secretKey)],
       ['signed for another username', proof('register', first, `${username}x`)],
-      ['over the 0.15 message, which binds no cx1', signRegistration(`LNURLcash:register:${domain}:${username}`, first.secretKey)],
+      ['under the update tag', signRegistration('update', registrationMessage('register', domain, username, first.cx1), first.secretKey)],
+      ['over sha256 of the message before luds 139c239, not its tagged hash', bytesToHex(schnorr.sign(sha256(utf8ToBytes(legacy)), first.secretKey))],
       ['not a signature', '00'.repeat(64)]
     ]
     for (const [what, sig] of probes) {
       const response = await register(first, username, sig)
-      assert(refused(response), `accepted a proof ${what}: ${describe(response)} - LUD-26 verifies sig against x(P) of the cx1 over its own domain, username and cx1`)
+      assert(refused(response), `accepted a proof ${what}: ${describe(response)} - LUD-26 verifies sig against x(P) of the cx1, over tagged_hash("LNURLcash/register", domain:username:cx1)`)
     }
     const after = await call('GET', addressUrl)
     assert(refusedWith(after, 'unknown user'), `a refused registration left the username taken: ${describe(after)}`)
     return `${probes.length} bad proofs refused, the username still free`
   })
 
-  await report.check('refuses the usernames mint and <name>+<tag> (LUD-26)', async () => {
-    for (const name of ['mint', `${username}+tag`]) {
+  await report.check('refuses the usernames mint, _ and any outside a-z0-9-_. (LUD-26)', async () => {
+    for (const name of ['mint', '_', `${username}+tag`, `${username.slice(0, 4).toUpperCase()}${username.slice(4)}x`, `${username}~`]) {
       const share = freshShare()
       const response = await register(share, name)
       if (accepted(response)) {
@@ -1156,42 +1212,50 @@ export const gradeRegistration = async (mintInput, report, {username: chosen} = 
       }
       assert(
         refused(response),
-        name === 'mint'
-          ? `registered mint: ${describe(response)} - mint@ is the mint payRequest a WALLET finds the withdrawLink and fees at`
-          : `registered a username containing +: ${describe(response)} - a +tag is ignored, so <name>+<tag> pays <name>`
+        name === 'mint' || name === '_'
+          ? `registered ${name}: ${describe(response)} - ${name}@ is the mint payRequest a WALLET reaches the mint at`
+          : `registered ${JSON.stringify(name)}: ${describe(response)} - a username is LUD-16's, a-z0-9-_. only`
       )
     }
-    return 'both refused'
+    return '5 refused'
   })
 
   let registered = false
   let held = false
+  let heldPr = null
   let onFile = null
+  let addressFeeMsat = null
   await report.check('registers a username with a valid proof (LUD-26)', async () => {
     const response = await register(first)
     assert(accepted(response), `refused a valid registration: ${describe(response)}`)
     registered = true
     onFile = first
     const pr = response.body.pr
-    if (addressFeeMsat === null) {
-      assert(
-        pr === undefined || pr === null,
-        'answered a registration with an invoice, but its Mint fees advertise no address fee - without a third value registering is free, and a WALLET refuses the pr'
-      )
-      return `${username}@${new URL(mintUrl).host}, free`
-    }
-    assert(typeof pr === 'string', `advertises an address fee of ${addressFeeMsat} msat and answered with no pr to pay it`)
+    if (pr === undefined || pr === null) return `${username}@${new URL(mintUrl).host}, free`
+    assert(typeof pr === 'string', `answered with a pr that is no invoice: ${JSON.stringify(pr)}`)
     held = true
-    const charged = invoiceAmountMsat(pr)
-    assert(charged !== null, 'the address fee invoice carries no amount, so a WALLET cannot hold it to the advertised fee')
-    assert(
-      charged <= addressFeeMsat,
-      `charged ${charged} msat against an advertised address fee of ${addressFeeMsat} - a WALLET refuses a pr above what Mint fees says`
-    )
-    return `${username}@${new URL(mintUrl).host}, held on an address fee of ${charged} msat`
+    heldPr = pr
+    addressFeeMsat = invoiceAmountMsat(pr)
+    assert(addressFeeMsat !== null, 'the address fee invoice carries no amount: the pr is the quote, and a WALLET shows its amount before paying')
+    return `${username}@${new URL(mintUrl).host}, held on an address fee of ${addressFeeMsat} msat`
   })
 
   if (registered) {
+    await report.check('answers a repeated registration as a retry (LUD-26)', async () => {
+      const response = await register(first)
+      if (held) {
+        assert(accepted(response) && response.body.pr === heldPr, `a retry of a held registration answered ${describe(response)} - the same pr, so the WALLET pays one invoice`)
+        return 'the same pr'
+      }
+      assert(accepted(response) && !response.body.pr, `a retry of a registration answered ${describe(response)} - {"status": "OK"} once registered`)
+      return 'OK'
+    })
+
+    await report.check('answers the cx1 check with the username registered (LUD-26)', async () => {
+      await checkAnswers(first.cx1, {username}, `the cx1 ${held ? 'held' : 'registered'} for ${username}`)
+      return username
+    })
+
     await report.check('refuses a second registration of a taken username (LUD-26)', async () => {
       const response = await register(freshShare())
       assert(
@@ -1223,24 +1287,30 @@ export const gradeRegistration = async (mintInput, report, {username: chosen} = 
     })
   }
 
+  const skipped = [
+    'publishes the registered address',
+    "refuses a mint comment naming the share's next keys (LUD-26)",
+    'refuses an update without both proofs (LUD-26)',
+    'moves a username to a new cx1 with a PUT, and replays its retry (LUD-26)',
+    'refuses an unregister not signed by the key on file (LUD-26)',
+    'unregisters with the key on file, and answers a repeat "unknown user" (LUD-26)',
+    'never accepts an unregistered cx1 again (LUD-26)'
+  ]
   if (held) {
     await report.check('publishes no address before its fee settles (LUD-26)', async () => {
       const response = await call('GET', addressUrl)
       assert(
-        response.body?.tag !== 'payRequest',
-        'serves the payRequest of a registration whose address fee is unpaid - LUD-26 publishes nothing, auto-mints nothing, until the invoice settles'
+        refusedWith(response, 'unknown user'),
+        `${username}@, held for an unpaid address fee, answered ${describe(response)} - exactly "unknown user" until the invoice settles`
       )
-      return response.body?.reason ? `answers ${JSON.stringify(response.body.reason)}` : 'not published'
+      const put = await update(first, second)
+      assert(refusedWith(put, 'unknown user'), `a PUT for a held username answered ${describe(put)} - exactly "unknown user"`)
+      const del = await mutate('DELETE', addressUrl, {sig: proof('unregister', first)})
+      assert(refusedWith(del, 'unknown user'), `a DELETE for a held username answered ${describe(del)} - exactly "unknown user", releasing no hold`)
+      await checkAnswers(first.cx1, {username}, 'the held cx1, after a DELETE')
+      return 'unknown user to GET, PUT and DELETE; the hold stands'
     })
-    for (const name of [
-      'publishes the registered address',
-      'refuses an update without both proofs (LUD-26)',
-      'refuses an update for an unknown username (LUD-26)',
-      'moves a username to a new cx1 with a PUT (LUD-26)',
-      'refuses an unregister not signed by the key on file (LUD-26)',
-      'unregisters with the key on file (LUD-26)',
-      'never accepts an unregistered cx1 again (LUD-26)'
-    ]) {
+    for (const name of skipped) {
       report.skip(name, `the registration is held on an address fee the grader does not pay; ${username} comes free when the invoice expires`)
     }
   } else if (registered) {
@@ -1248,20 +1318,30 @@ export const gradeRegistration = async (mintInput, report, {username: chosen} = 
       const pay = await get(addressUrl)
       assert(pay.tag === 'payRequest', `${username}@ answered ${JSON.stringify(pay).slice(0, 120)} after registering`)
       assert(typeof pay.callback === 'string' && isAllowedUrl(pay.callback), `callback is not a fetchable URL: ${pay.callback}`)
-      const upper = await get(lnurlpUrl(origin, username.toUpperCase()))
-      assert(
-        upper.tag === 'payRequest',
-        `${username.toUpperCase()}@ answered ${JSON.stringify(upper).slice(0, 120)} - a username is case-insensitive`
-      )
       await gradeAddressRules(addressUrl, pay, report, {mintPay})
-      return `${username}@ and ${username.toUpperCase()}@`
+      return `${username}@`
+    })
+
+    // Anyone holding a cx1 can compute its share's keys: a mint comment
+    // naming one would make SERVICE skip it (luds 2551fbd).
+    await report.check("refuses a mint comment naming the share's next keys (LUD-26)", async () => {
+      const amount = mintableAmount(mintPay, readFees(mintPay))
+      if (amount === null) throw soft('the mint payRequest takes no amount that credits a note')
+      for (const i of [0, 19]) {
+        const quote = new URL(mintPay.callback)
+        quote.searchParams.set('amount', String(amount))
+        quote.searchParams.set('comment', encodeCp1(shareNoteQ(onFile, i)))
+        const body = await get(quote)
+        assert(body.status === 'ERROR' && !body.pr, `issued a mint invoice naming note ${i} of ${username}'s share - SERVICE MUST refuse the 20 keys after a registered share's highest used index`)
+      }
+      return 'notes 0 and 19 refused'
     })
 
     await report.check('refuses an update without both proofs (LUD-26)', async () => {
       const stranger = freshShare()
       const probes = [
         ['sig not by the key on file', proof('update', stranger, username, second.cx1), proof('register', second)],
-        ['newsig not by the new cx1\'s key', proof('update', first, username, second.cx1), proof('register', stranger, username, second.cx1)],
+        ["newsig not by the new cx1's key", proof('update', first, username, second.cx1), proof('register', stranger, username, second.cx1)],
         ['sig binding another cx1', proof('update', first, username, stranger.cx1), proof('register', second)],
         ['no newsig', proof('update', first, username, second.cx1), null]
       ]
@@ -1272,45 +1352,29 @@ export const gradeRegistration = async (mintInput, report, {username: chosen} = 
       return `${probes.length} refused`
     })
 
-    await report.check('refuses an update for an unknown username (LUD-26)', async () => {
-      const name = `${username}c`
-      const share = freshShare()
-      const response = await mutate('PUT', lnurlpUrl(origin, name), {
-        cx1: share.cx1,
-        sig: proof('update', first, name, share.cx1),
-        newsig: proof('register', share, name)
-      })
-      assert(refusedWith(response, 'unknown user'), `answered ${describe(response)} - LUD-26 refuses a PUT for a username not registered with exactly "unknown user"`)
-      return 'unknown user'
-    })
-
-    await report.check('moves a username to a new cx1 with a PUT (LUD-26)', async () => {
-      const response = await mutate('PUT', addressUrl, {
-        cx1: second.cx1,
-        sig: proof('update', first, username, second.cx1),
-        newsig: proof('register', second)
-      })
+    await report.check('moves a username to a new cx1 with a PUT, and replays its retry (LUD-26)', async () => {
+      const response = await update(first, second)
       assert(accepted(response), `refused a valid update: ${describe(response)}`)
       onFile = second
       assert(!response.body.pr, 'charged for an update - LUD-26 charges no address fee to move a username')
-      const back = await mutate('PUT', addressUrl, {
-        cx1: first.cx1,
-        sig: proof('update', second, username, first.cx1),
-        newsig: proof('register', first)
-      })
+      const retry = await update(first, second)
+      assert(accepted(retry), `a repeated PUT answered ${describe(retry)} - it is a retry, answered {"status": "OK"}`)
+      const back = await update(second, first)
+      if (accepted(back)) onFile = first
       assert(
         refusedWith(back, 'cx1 already used'),
         `moved the username back to its first cx1: ${describe(back)} - a PUT is held to "cx1 already used" like a POST`
       )
-      if (accepted(back)) onFile = first
-      return 'updated, no fee, and the first cx1 refused'
+      await checkAnswers(first.cx1, {reason: 'cx1 already used'}, 'the cx1 moved away from')
+      await checkAnswers(second.cx1, {username}, 'the cx1 moved to')
+      return 'updated, no fee, the retry replayed, the first cx1 refused and checked "cx1 already used"'
     })
 
     await report.check('refuses an unregister not signed by the key on file (LUD-26)', async () => {
       const stale = onFile === second ? first : freshShare()
       for (const [what, sig] of [
         ['by a key no longer on file', proof('unregister', stale)],
-        ['for another domain', signRegistration(registrationMessage('unregister', `not-${domain}`, username), onFile.secretKey)]
+        ['for another domain', signRegistration('unregister', registrationMessage('unregister', `not-${domain}`, username), onFile.secretKey)]
       ]) {
         const response = await mutate('DELETE', addressUrl, {sig})
         assert(refused(response), `unregistered on a proof ${what}: ${describe(response)}`)
@@ -1320,13 +1384,15 @@ export const gradeRegistration = async (mintInput, report, {username: chosen} = 
       return 'refused, still published'
     })
 
-    await report.check('unregisters with the key on file (LUD-26)', async () => {
+    await report.check('unregisters with the key on file, and answers a repeat "unknown user" (LUD-26)', async () => {
       const response = await mutate('DELETE', addressUrl, {sig: proof('unregister', onFile)})
       assert(accepted(response), `refused a valid unregister: ${describe(response)}`)
       registered = false
       const after = await call('GET', addressUrl)
       assert(refusedWith(after, 'unknown user'), `${username}@ answered ${describe(after)} after unregistering - it is free again`)
-      return 'unregistered, unknown user'
+      const again = await mutate('DELETE', addressUrl, {sig: proof('unregister', onFile)})
+      assert(refusedWith(again, 'unknown user'), `a repeated DELETE answered ${describe(again)} - exactly "unknown user", which a WALLET takes as done`)
+      return 'unregistered; unknown user'
     })
 
     await report.check('never accepts an unregistered cx1 again (LUD-26)', async () => {
@@ -1368,32 +1434,28 @@ export const gradeRegistration = async (mintInput, report, {username: chosen} = 
 // ---- the minted-value check ----------------------------------------------
 //
 // Read-only, but it needs something the runner cannot make on its own: a
-// real payment. Given a freshly minted, not-yet-rotated note and the gross
-// msat its mint invoice was paid at, checks the note is worth exactly what
-// the LUD-25 formula says. This is where a fee implementation that works
-// in whole sats - rounding the withheld fee up - shows itself: the note
-// mints short of the formula and no other check can see it.
-export const gradeMintedValue = async (noteUrl, report, {mintFee = null, paidMsat}) => {
-  await report.check('a minted note is worth the amount paid minus the fee', async () => {
+// real payment. Given a freshly minted, never-swapped note and the msat its
+// mint invoice was paid at, checks the note is worth what the invoice
+// quoted, or failing a quote at least what the advertised fees give: a
+// SERVICE MAY quote higher than its fees, never lower (luds 3751008).
+export const gradeMintedValue = async (noteUrl, report, {mintFee = null, paidMsat, credit = null}) => {
+  await report.check('a minted note is worth what its invoice quoted', async () => {
     assert(Number.isFinite(paidMsat) && paidMsat > 0, `paidMsat was ${paidMsat}`)
     const url = new URL(fromLud17(noteUrl))
     const info = await get(url)
     assert(info.status !== 'ERROR', `refused: ${info.reason}`)
     assert(Number.isFinite(info.maxWithdrawable), 'no maxWithdrawable')
-    const exact = applyMintFee(paidMsat, mintFee)
-    const feeText = mintFee
-      ? `${mintFee.baseFeeMsat} msat + ${mintFee.feePpm} ppm`
-      : 'no advertised fee'
-    // Since luds fd80cdd the credit is the formula rounded down to whole
-    // satoshis, which settles the two readings the draft left open: a fee
-    // ceilinged to a whole sat (lnurl-mint) gives the same note for a
-    // whole-satoshi payment, an msat-exact credit (moneyer) a larger one.
+    if (Number.isSafeInteger(credit)) {
+      assert(info.maxWithdrawable === credit, `the invoice quoted a credit of ${credit} msat and the note holds ${info.maxWithdrawable} - SERVICE MUST credit exactly what it quoted`)
+      return `${paidMsat} msat paid -> ${credit} msat, as quoted`
+    }
+    const fee = mintFee ?? readFees(info)
+    const formula = applyMintFee(paidMsat, fee)
     assert(
-      info.maxWithdrawable === exact,
-      `paid ${paidMsat} msat against ${feeText}: the note holds ${info.maxWithdrawable} msat, not the ${exact} the formula gives rounded down to whole satoshis${info.maxWithdrawable > exact ? ' - an msat-exact credit is no longer conformant' : ''}`
+      info.maxWithdrawable >= formula,
+      `paid ${paidMsat} msat against ${fee ? feeText(fee) : 'no advertised fee'}: the note holds ${info.maxWithdrawable} msat, below the ${formula} the fees give - a quote MAY be higher, never lower`
     )
-    const how = 'rounded down to whole satoshis'
-    return `${paidMsat} msat paid -> ${info.maxWithdrawable} msat note (${feeText}, ${how})`
+    return `${paidMsat} msat paid -> ${info.maxWithdrawable} msat note (${fee ? feeText(fee) : 'no fee'}, formula ${formula})`
   })
 }
 
@@ -1472,13 +1534,12 @@ export const gradeBoundMint = async (noteUrl, report, {preimage, payCallback = n
 // notes it holds the preimage of, a three-leaf script tree, and a key-path
 // note. It never holds anything the mint generated, and whatever happens it
 // ends holding a spend of all the value it started with.
-
-// options.mintFee: the service's advertised fee ({baseFeeMsat, feePpm}),
-// null for known-fee-free, or leave the key absent when unknown - the
-// split/merge conservation checks are exact when the fee is known and
-// bounded when it is not. LUD-25's fee algebra: base_fee_msat comes out of
-// every split's change, and a merge of n notes refunds (n - 1) base fees.
 //
+// A swap (luds bea9255) is one form-encoded POST to the callback: every k1
+// is burned, and a note is minted at every p, each but the last worth its
+// amount in order, the last the rest. Swaps are free (luds 9f2f8b5), so
+// every swap here is graded to conserve value exactly.
+
 // options.previousPubkeys: keys this mint has signed under before, from
 // the discovery endpoint. A note issued before a signing-key rotation
 // still verifies against one of them, and grading that as a bad signature
@@ -1487,7 +1548,6 @@ export const gradeBoundMint = async (noteUrl, report, {preimage, payCallback = n
 // - so this is a convention the grader honours where a mint offers it,
 // never something it asks for.
 export const gradeNote = async (noteUrl, report, options = {}) => {
-  const knownBaseFee = 'mintFee' in options ? (options.mintFee?.baseFeeMsat ?? 0) : null
   const previousPubkeys = Array.isArray(options.previousPubkeys)
     ? options.previousPubkeys.filter(isCompressedPubkey)
     : []
@@ -1507,8 +1567,7 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
   ]
 
   // The note URL with nothing on it, for every lookup that follows. The
-  // amount and any certificate (c, or sig before luds 50d740a) are claims
-  // the informational GET ignores anyway.
+  // amount and any certificate are claims the informational GET ignores.
   const base = new URL(url)
   for (const key of ['k1', 'amount', 'c', 'p']) base.searchParams.delete(key)
   const infoBy = (key, value) => {
@@ -1517,7 +1576,7 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
     return get(u)
   }
   const lookup = spend => infoBy('k1', spend)
-  // A burned or mid-melt note answers the informational GET worth 0, not
+  // A burned or pending note answers the informational GET worth 0, not
   // with an error (luds fd80cdd): live means an answer with value in it.
   const isLive = body => body.status !== 'ERROR' && Number(body.maxWithdrawable) > 0
   const whyNotLive = body => (body.status === 'ERROR' ? body.reason : `worth ${body.maxWithdrawable}`)
@@ -1545,11 +1604,13 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
 
   // Every certificate the mint hands back, with the note it should be for:
   // graded where it arrives when a check is about it, and all together at
-  // the end.
+  // the end. A withdrawRequest carries its note's in lnurlcash.c, a swap one
+  // per p in its top-level c, in the order of the request (luds 3751008).
   const certificates = []
-  // LUD-25 names a certificate `c`, and a split's change `c2`.
-  const noteCertificate = (where, body, qHex, amountMsat, {change = false} = {}) => {
-    certificates.push({where, sig: body?.[change ? 'c2' : 'c'] ?? null, qHex, amountMsat})
+  const infoCertificate = body => body?.lnurlcash?.c ?? null
+  const swapCertificate = (body, i) => (Array.isArray(body?.c) ? body.c[i] ?? null : null)
+  const noteCertificate = (where, sig, qHex, amountMsat) => {
+    certificates.push({where, sig, qHex, amountMsat})
   }
 
   let info
@@ -1565,38 +1626,59 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
       'the response k1 differs from the one queried - it must be the spend itself, echoed, never a derived id'
     )
     assert(
-      isCompressedPubkey(info.mintPubkey),
-      'no 33-byte compressed mintPubkey - a SERVICE MUST publish it in its withdrawRequest response, and a WALLET MUST refuse one without it (luds fd80cdd)'
+      info.lnurlcash && typeof info.lnurlcash === 'object',
+      `no lnurlcash object${isCompressedPubkey(info.mintPubkey) ? ' - mintPubkey and c sit at the top level, the shape before luds 3751008' : ''}: a withdrawRequest without one is a plain LUD-03 voucher, and a WALLET MUST NOT take it as a note`
+    )
+    assert(
+      isCompressedPubkey(info.lnurlcash.mintPubkey),
+      'no 33-byte compressed lnurlcash.mintPubkey - a SERVICE MUST publish it in its withdrawRequest response, and a WALLET MUST refuse a note it cannot verify'
     )
     assert(
       typeof info.payLink === 'string' && isAllowedUrl(info.payLink),
-      'no payLink - the withdrawRequest MUST carry LUD-19 payLink to the mint payRequest, which tells a WALLET the link is a note (luds fd80cdd)'
+      'no payLink - the withdrawRequest MUST carry LUD-19 payLink to the mint payRequest'
     )
-    noteCertificate('the informational GET of the note given', info, originalQ, info.maxWithdrawable)
+    noteCertificate('the informational GET of the note given', infoCertificate(info), originalQ, info.maxWithdrawable)
     return `${info.maxWithdrawable} msat`
   })
   if (!info?.callback) return
 
   const value = info.maxWithdrawable
-  const callback = ({k1s, p1, p2, amount}) => {
-    const cb = new URL(info.callback)
-    for (const spend of k1s) cb.searchParams.append('k1', spend)
-    if (amount !== undefined) cb.searchParams.append('amount', String(amount))
-    if (p1 !== undefined) cb.searchParams.append('p1', p1)
-    if (p2 !== undefined) cb.searchParams.append('p2', p2)
-    return cb
+  const mintPubkey = info.lnurlcash?.mintPubkey
+
+  // A swap: k1s, then p and amount interleaved in order, as 25.md writes it.
+  // Only the order among the p and among the amounts matters.
+  const swapForm = ({k1s = [], ps = [], amounts = [], extra = []}) => {
+    const form = new URLSearchParams()
+    for (const spend of k1s) form.append('k1', spend)
+    ps.forEach((p, i) => {
+      form.append('p', p)
+      if (i < amounts.length) form.append('amount', String(amounts[i]))
+    })
+    for (const amount of amounts.slice(ps.length)) form.append('amount', String(amount))
+    for (const [key, v] of extra) form.append(key, v)
+    return form
   }
-  const call = params => get(callback(params))
+  // POSTs a swap; resolves to its JSON body, with the response headers
+  // alongside for the checks that grade them.
+  const swapRaw = async params => {
+    const response = await call('POST', info.callback, {form: swapForm(params)})
+    if (response.body === undefined) throw new Error(`the swap was answered with ${describe(response)}`)
+    return response
+  }
+  const swap = async params => (await swapRaw(params)).body ?? {}
+  // The same request as a GET with its parameters in the query string:
+  // what a swap looked like before luds bea9255, and now refused.
+  const swapByGet = params => {
+    const cb = new URL(info.callback)
+    for (const [key, v] of swapForm(params)) cb.searchParams.append(key, v)
+    return get(cb)
+  }
 
   // A mint that has rotated its signing key may publish the old ones as
   // previousPubkeys, so notes it issued before the rotation still verify.
-  // Any key it currently stands behind is an acceptable signer for grading
-  // purposes. That is a narrower claim than it looks: it says the
-  // signature is genuine, not that a wallet should accept the new key -
-  // LUD-25 puts that decision with the holder.
-  const signers = () => [info.mintPubkey, ...previousPubkeys].filter(isCompressedPubkey)
+  const signers = () => [mintPubkey, ...previousPubkeys].filter(isCompressedPubkey)
   const describeSigner = (signedBy, t = null) =>
-    (signedBy === info.mintPubkey
+    (signedBy === mintPubkey
       ? 'verified offline'
       : `verified offline against a previous signing key (${signedBy.slice(0, 16)}...)`) +
     (t === null ? '' : `, signed ${Math.max(0, Math.floor(Date.now() / 1000) - t)} s ago`)
@@ -1606,12 +1688,12 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
       : 'the certificate does not verify against the advertised mintPubkey'
   // Is `sig` a cs1 for this note at this value? {signedBy, t} or {problem}.
   const judgeCertificate = (sig, qHex, amountMsat) => {
-    if (!isCompressedPubkey(info.mintPubkey)) {
+    if (!isCompressedPubkey(mintPubkey)) {
       return {problem: 'a certificate with no 33-byte compressed mintPubkey advertised verifies against nothing'}
     }
     const certificate = decodeCertificate(sig)
     if (!certificate) {
-      return {problem: `sig is not an amount-bearing cs1 certificate (got ${JSON.stringify(sig).slice(0, 48)})`}
+      return {problem: `not an amount-bearing cs1 certificate (got ${JSON.stringify(sig).slice(0, 48)})`}
     }
     if (certificate.amountMsat !== amountMsat) {
       return {problem: `the cs1 says ${certificate.amountMsat} msat but the note is worth ${amountMsat} msat`}
@@ -1647,6 +1729,22 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
     return 'idempotent'
   })
 
+  // The withdrawRequest carries the fees the mint payRequest advertises,
+  // the same in both, so a WALLET melting a note sees the routing budget
+  // it is owed (luds cbe3ffb).
+  await report.check('the withdrawRequest carries the mint payRequest\'s fees', async () => {
+    const own = readFees(info)
+    assert(own, `no valid lnurlcash.fees (got ${JSON.stringify(info.lnurlcash?.fees)}) - a SERVICE MUST advertise {"base_msat", "ppm"} in its withdrawRequest as in its mint payRequest`)
+    const pay = await get(info.payLink)
+    const mints = readFees(pay)
+    assert(mints, `the payLink's payRequest carries no valid lnurlcash.fees: ${JSON.stringify(pay.lnurlcash?.fees)}`)
+    assert(
+      own.baseFeeMsat === mints.baseFeeMsat && own.feePpm === mints.feePpm,
+      `the withdrawRequest advertises ${feeText(own)} and the mint payRequest ${feeText(mints)} - the two MUST be the same`
+    )
+    return feeText(own)
+  })
+
   // Spends travel in these URLs: a cached response is a copy of the spend
   // somewhere the holder never sees (luds fd80cdd, Security considerations).
   await report.check('answers with Cache-Control: no-store where spends travel', async () => {
@@ -1678,10 +1776,10 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
     return 'maxWithdrawable is authoritative'
   })
 
-  // LUD-25 "Checking a note without exposing it": `?p=` takes a cp1, or a
+  // LUD-25 "Looking up a note without exposing it": `?p=` takes a cp1, or a
   // bearer note's hex h, in place of k1, so a holder can look a note up
-  // without putting its spend in a query string every proxy between it and
-  // the mint may log. A MUST since the draft renamed `h` to `p`.
+  // without putting its spend in a query string. A WALLET looks notes up
+  // this way only (luds 97584d0).
   let lookupOffered = false
   await report.check('answers a note lookup by p without the spend', async () => {
     const answered = []
@@ -1691,9 +1789,6 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
         body.status !== 'ERROR' && body.tag === 'withdrawRequest',
         `refused ?p= naming the note by its ${spelling}: ${body.reason ?? JSON.stringify(body).slice(0, 80)} - LUD-25 has a SERVICE accept a cp1 or a bearer note's hex h there`
       )
-      // A holder asking by p already has the spend, or asks for someone
-      // who does, so the field buys it nothing, and filling it in puts the
-      // spend back on the wire this lookup exists to keep it off.
       assert(
         body.k1 === undefined,
         `the lookup by ${spelling} carried a k1 - it must omit it, or it puts the spend back in the reply the holder asked by p to avoid`
@@ -1702,34 +1797,25 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
         body.maxWithdrawable === value,
         `the same note is worth ${body.maxWithdrawable} by its ${spelling} and ${value} by k1`
       )
-      noteCertificate(`the lookup by ${spelling}`, body, originalQ, body.maxWithdrawable)
+      noteCertificate(`the lookup by ${spelling}`, infoCertificate(body), originalQ, body.maxWithdrawable)
       answered.push(spelling)
     }
     lookupOffered = true
-    // A note it never registered gets the unknown-note answer, the same
-    // one a spend of that note gets. One that answers anyway reports a
-    // note where none exists, and a wallet restoring from seed reads that
-    // as a note it has lost the spend of.
+    // A note it never credited gets "unknown note", exactly, by p and by a
+    // spend alike: a WALLET restoring from seed counts the index unused.
     const nobody = freshBearer()
-    const invented = await lookupRef(nobody.h)
-    const ordinaryUnknown = await lookup(nobody.k1)
-    assert(
-      invented.status === 'ERROR' || invented.tag !== 'withdrawRequest',
-      'answered for a note it never registered - an unrecognised p must get the answer an unknown k1 would'
-    )
-    assert(
-      invented.status === ordinaryUnknown.status && invented.reason === ordinaryUnknown.reason,
-      `an unknown p answered ${JSON.stringify(invented)} but an unknown k1 answered ${JSON.stringify(ordinaryUnknown)}`
-    )
-    const unknownKey = await lookupRef(encodeCp1(schnorr.getPublicKey(secp256k1.utils.randomSecretKey())))
-    assert(
-      unknownKey.status === 'ERROR' || unknownKey.tag !== 'withdrawRequest',
-      'answered for a cp1 it never registered'
-    )
+    for (const [what, body] of [
+      ['an unknown p', await lookupRef(nobody.h)],
+      ['an unknown spend', await lookup(nobody.k1)],
+      ['an unknown cp1', await lookupRef(encodeCp1(schnorr.getPublicKey(secp256k1.utils.randomSecretKey())))]
+    ]) {
+      assert(
+        body.status === 'ERROR' && body.reason === 'unknown note',
+        `${what} answered ${JSON.stringify(body).slice(0, 120)} - a note SERVICE never credited is answered exactly "unknown note"`
+      )
+    }
 
-    // `p` is accepted in place of `k1`, not alongside it. Accepting both
-    // lets an intermediary add a second lookup identity and leaves clients
-    // unable to know which note the response describes.
+    // `p` is accepted in place of `k1`, not alongside it.
     const both = new URL(url)
     both.searchParams.set('p', originalRefs[0][1])
     const ambiguous = await get(both)
@@ -1737,67 +1823,92 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
       ambiguous.status === 'ERROR',
       'accepted both k1 and p on one informational lookup - exactly one lookup identity is allowed'
     )
-    return `by ${answered.join(' and by ')}, with no k1 in the reply; unknown and mixed lookups refused`
+    return `by ${answered.join(' and by ')}, with no k1 in the reply; unknown lookups answered "unknown note", mixed ones refused`
   })
 
-  // The merge cap. LUD-25 bounds a merge by URL length rather than by the
-  // protocol, and a request past that is truncated somewhere upstream into
-  // a malformed one. Probed with fabricated inputs: nothing here is a real
-  // note, so a compliant SERVICE has two acceptable answers and no third.
-  await report.check('refuses an oversized merge cleanly (optional cap)', async () => {
-    const cb = new URL(info.callback)
-    // Enough repeated k1 to carry the whole URL past the ~2000 characters
-    // browsers, servers and proxies commonly stop at.
-    const many = Math.ceil((2400 - cb.href.length) / 68)
-    for (let i = 0; i < many; i++) {
-      cb.searchParams.append('k1', bytesToHex(randomBytes(32)))
-    }
-    cb.searchParams.append('p1', freshBearer().h)
-    const body = await get(cb)
-    // Whatever else it does, it must not say yes. Every input was invented
-    // by this runner and names no note anywhere.
+  // A swap carries any number of k1 and p; SERVICE MAY cap them and SHOULD
+  // take at least 20 of each. Probed with fabricated inputs: nothing here is
+  // a real note, so a compliant SERVICE refuses and must never say yes.
+  await report.check('refuses an oversized swap cleanly (optional cap)', async () => {
+    const many = 64
+    const body = await swap({k1s: Array.from({length: many}, () => bytesToHex(randomBytes(32))), ps: [freshBearer().h]})
     assert(
       body.status !== 'OK',
-      `answered OK to a merge of ${many} notes it has never held - a truncated k1 list read as a shorter merge mints an output against inputs the SERVICE never saw`
+      `answered OK to a swap of ${many} notes it has never held`
     )
-    return /too many k1/i.test(body.reason ?? '')
+    return /^too many k1$/.test(body.reason ?? '')
       ? `capped: "${body.reason}"`
-      : `no explicit cap - refused as "${body.reason}", so an oversized merge is indistinguishable from an invalid one and a wallet must batch by URL length`
+      : `no cap at ${many} - refused as "${body.reason}"`
   })
 
-  await report.check('refuses a rotate with no p1', async () => {
-    const body = await call({k1s: [current]})
-    assert(
-      body.status === 'ERROR',
-      'accepted a mutation with no p1 - a SERVICE must never generate the replacement note'
-    )
-    return body.reason
-  })
-
-  await report.check('refuses a split with no p2', async () => {
-    const body = await call({k1s: [current], amount: Math.max(1000, wholeSats(value / 2)), p1: freshBearer().h})
-    assert(
-      body.status === 'ERROR',
-      'accepted a split with only one output - the change note has nowhere to go but a SERVICE-generated one'
-    )
+  // The still-alive probe the adversarial checks below share: a compliant
+  // refusal is ATOMIC, so the note it refused to touch must still be
+  // spendable afterwards, and worth what it was.
+  const assertStillLive = async (worth = value) => {
     const still = await lookup(current)
-    assert(isLive(still), `a refused split burned the note anyway: ${whyNotLive(still)}`)
+    assert(isLive(still), `the refusal burned the note anyway: ${whyNotLive(still)}`)
+    assert(still.maxWithdrawable === worth, `the refusal changed the note's value: ${worth} -> ${still.maxWithdrawable}`)
+  }
+
+  await report.check('refuses a swap with no p', async () => {
+    const body = await swap({k1s: [current]})
+    assert(body.status === 'ERROR', 'accepted a swap with no p - a SERVICE must never generate the resulting note')
+    await assertStillLive()
     return body.reason
+  })
+
+  await report.check('refuses a swap whose amounts are not one fewer than its p', async () => {
+    const half = Math.floor(value / 2)
+    const probes = [
+      ['one p and one amount', {k1s: [current], ps: [freshBearer().h], amounts: [half]}],
+      ['two p and no amount', {k1s: [current], ps: [freshBearer().h, freshBearer().h]}],
+      ['an amount of 0', {k1s: [current], ps: [freshBearer().h, freshBearer().h], amounts: [0]}]
+    ]
+    const reasons = []
+    for (const [what, params] of probes) {
+      const body = await swap(params)
+      assert(body.status === 'ERROR', `accepted a swap with ${what} - a swap carries exactly one fewer amount than p, each a positive whole number of millisatoshis`)
+      await assertStillLive()
+      reasons.push(`${what}: ${body.reason}`)
+    }
+    return reasons.join('; ')
+  })
+
+  // A swap is a POST and a melt a GET (luds bea9255): a GET without pr and
+  // a POST with pr are both refused, and neither touches the note.
+  await report.check('refuses a swap sent by GET and a melt sent by POST', async () => {
+    const out = freshBearer()
+    const byGet = await swapByGet({k1s: [current], ps: [out.h]})
+    if (byGet.status === 'OK') {
+      adopt(out.k1)
+      throw new Error('swapped the note on a GET without pr - a swap is a POST with its spends in the body, and a GET without pr MUST be refused')
+    }
+    await assertStillLive()
+    const minted = await lookupRef(out.h)
+    assert(minted.status === 'ERROR', 'a refused GET minted its p anyway')
+    const byPost = await swap({k1s: [current], extra: [['pr', 'lnbc10n1conformance']]})
+    assert(byPost.status === 'ERROR', `accepted a POST carrying pr: ${JSON.stringify(byPost).slice(0, 120)} - a melt is LUD-03's GET`)
+    await assertStillLive()
+    return `GET: ${byGet.reason}; POST with pr: ${byPost.reason}`
   })
 
   await report.check('rotate mints a note the service never saw the secret of', async () => {
     const fresh = freshBearer()
-    const body = await call({k1s: [current], p1: fresh.h})
+    const response = await swapRaw({k1s: [current], ps: [fresh.h]})
+    const body = response.body ?? {}
     assert(body.status === 'OK', `refused: ${body.reason}`)
     // Adopt the new note BEFORE asserting anything about compliance. The
     // mutation has already happened, so a runner that throws first would
-    // leave every later check pointed at a note this service just burned,
-    // and report a pile of cascading failures that say nothing.
+    // leave every later check pointed at a note this service just burned.
     adopt(fresh.k1)
-    noteCertificate('the first rotate', body, fresh.q, value)
+    noteCertificate('the first rotate', swapCertificate(body, 0), fresh.q, value)
     assert(
       body.k1 === undefined && body.change === undefined,
       'the response carried a secret - a compliant SERVICE returns none, since it generated none'
+    )
+    assert(
+      body.c === undefined || (Array.isArray(body.c) && body.c.length === 1),
+      `c is ${JSON.stringify(body.c)?.slice(0, 80)} - a swap answers with one certificate per p, as an array (luds 3751008)`
     )
 
     const after = await lookup(fresh.k1)
@@ -1809,19 +1920,17 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
       dead.status !== 'ERROR' && dead.maxWithdrawable === 0,
       `the rotated-away note must answer worth 0, got ${JSON.stringify(dead).slice(0, 120)}`
     )
+    if (response.headers.get('access-control-allow-origin') !== '*') {
+      throw soft('rotated, but answered the POST without Access-Control-Allow-Origin: * - a SERVICE MUST send it on a swap\'s answer, or a browser WALLET cannot read it')
+    }
     return 'burned the old note, minted the new'
   })
 
-  // LUD-25 has a SERVICE certify every note it issues, a bearer note
-  // included, since every note now has a public Q to certify. A SHOULD, so
-  // an uncertified output warns; a certificate that is there and wrong is
-  // worse than none, because a wallet checking it offline refuses a good
-  // note, and fails.
   await report.check('certifies a bearer output over hex(Q)', async () => {
     const first = certificates.find(c => c.where === 'the first rotate')
     if (!first) throw soft('the rotate did not complete, so there is no output to check')
     if (first.sig === null) {
-      throw new Error('the rotate returned no certificate - a SERVICE MUST certify every note, a bearer note included (luds fd80cdd)')
+      throw new Error('the rotate returned no certificate - a SERVICE MUST return one per p on every swap')
     }
     const verdict = judgeCertificate(first.sig, first.qHex, first.amountMsat)
     assert(verdict.signedBy, verdict.problem)
@@ -1831,56 +1940,63 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
   await report.check('reports a spent note distinguishably from an unknown one', async () => {
     if (!lookupOffered) throw soft('the lookup by p is not offered')
     // A burned note answers the informational GET as a withdrawRequest
-    // worth 0 with no certificate, as LUD-03 allows (luds fd80cdd): a LUD-26
-    // recovery scan counts any note as a used index, 0 included, and a plain
-    // LUD-03 wallet reads it as nothing left rather than as an error.
+    // worth 0 with no certificate (luds fd80cdd).
     const zero = (body, by) => {
       assert(
         body.status !== 'ERROR' && body.tag === 'withdrawRequest',
         `a spent note asked for by ${by} must be answered as a withdrawRequest worth 0, got ${JSON.stringify(body).slice(0, 120)}`
       )
       assert(body.minWithdrawable === 0 && body.maxWithdrawable === 0, `a spent note asked for by ${by} is worth ${body.minWithdrawable}-${body.maxWithdrawable}, not 0`)
-      assert(body.c === undefined || body.c === null, `a spent note asked for by ${by} came with a certificate - one attests the note outstanding`)
+      assert(infoCertificate(body) === null && body.c === undefined, `a spent note asked for by ${by} came with a certificate - one attests the note outstanding`)
     }
     for (const [spelling, ref] of originalRefs) zero(await lookupRef(ref), `its ${spelling}`)
     zero(await lookup(k1), 'its spend')
     // ...and the callback still refuses it, with the fixed reason
-    const again = await call({k1s: [k1], p1: freshBearer().cp1})
+    const again = await swap({k1s: [k1], ps: [freshBearer().cp1]})
     assert(
       again.status === 'ERROR' && again.reason === 'already in use',
       `a spend of a burned note at the callback must be refused "already in use", got ${JSON.stringify(again)}`
     )
-    const unknown = await lookupRef(freshBearer().h)
-    assert(
-      unknown.status === 'ERROR' && unknown.reason === 'unknown note',
-      `an uncredited note must be answered exactly "unknown note" (luds fd80cdd), got ${JSON.stringify(unknown)}`
-    )
-    return 'a spent note is worth 0 at the informational GET and "already in use" at the callback; an unknown one is "unknown note"'
+    return 'a spent note is worth 0 at the informational GET and "already in use" at the callback'
   })
 
-  // The informational GET hands out the queried note's certificate, so a
-  // holder need not rotate just to get one. Optional there; but a c that
-  // is there must be a cs1 for exactly this note, or a wallet treating it
-  // as an offline proof is misled.
   await report.check('a certificate on the informational GET verifies over hex(Q)', async () => {
     const body = await lookup(current)
     assert(body.status !== 'ERROR', `informational GET refused: ${body.reason}`)
-    if (body.c === undefined || body.c === null) {
-      throw new Error('no certificate for an outstanding note - SERVICE returns one on the informational GET (luds fd80cdd)')
+    const c = infoCertificate(body)
+    if (c === null) {
+      throw new Error('no lnurlcash.c for an outstanding note - SERVICE MUST return one on its informational GET')
     }
-    const verdict = judgeCertificate(body.c, currentQ, body.maxWithdrawable)
+    const verdict = judgeCertificate(c, currentQ, body.maxWithdrawable)
     assert(verdict.signedBy, verdict.problem)
     return `cs1 for the queried note, ${describeSigner(verdict.signedBy, verdict.t)}`
   })
 
-  // The still-alive probe the adversarial checks below share: a compliant
-  // refusal is ATOMIC, so the note it refused to touch must still be
-  // spendable afterwards, and worth what it was.
-  const assertStillLive = async () => {
-    const still = await lookup(current)
-    assert(isLive(still), `the refusal burned the note anyway: ${whyNotLive(still)}`)
-    assert(still.maxWithdrawable === value, `the refusal changed the note's value: ${value} -> ${still.maxWithdrawable}`)
-  }
+  // A mint comment names the note an invoice will credit. One naming a
+  // used Q is refused before any invoice exists (luds 3751008): "already in
+  // use" for an outstanding or burned one.
+  await report.check('refuses a mint comment naming a used note, as "already in use"', async () => {
+    const pay = await get(info.payLink)
+    assert(pay.tag === 'payRequest' && typeof pay.callback === 'string', `the payLink serves no payRequest: ${JSON.stringify(pay).slice(0, 120)}`)
+    const amount = mintableAmount(pay, readFees(pay))
+    if (amount === null) throw soft('the mint payRequest takes no amount that credits at least 1000 msat')
+    const probes = [
+      ['the note held now, outstanding', encodeCp1(hexToBytes(currentQ))],
+      ...originalRefs.map(([spelling, ref]) => [`the burned note given, by its ${spelling}`, ref])
+    ]
+    for (const [what, comment] of probes) {
+      const quote = new URL(pay.callback)
+      quote.searchParams.set('amount', String(amount))
+      quote.searchParams.set('comment', comment)
+      const body = await get(quote)
+      assert(
+        body.status === 'ERROR' && !body.pr,
+        `issued an invoice for a comment naming ${what} - paying it would credit a note whose spend someone already holds`
+      )
+      assert(body.reason === 'already in use', `refused a comment naming ${what} as ${JSON.stringify(body.reason)}, not exactly "already in use"`)
+    }
+    return `${probes.length} refused as "already in use"`
+  })
 
   await report.check('refuses a duplicated k1', async () => {
     // One note named twice in a merge-shaped request. Counting its value
@@ -1892,19 +2008,12 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
     const reasons = []
     for (const [what, k1s] of probes) {
       const fresh = freshBearer()
-      const body = await call({k1s, p1: fresh.h})
+      const body = await swap({k1s, ps: [fresh.h]})
       if (body.status === 'OK') {
-        // the mutation landed - adopt the output first, so later checks
-        // keep pointing at live money whatever the verdict
         adopt(fresh.k1)
         const output = await lookup(fresh.k1)
-        assert(
-          output.maxWithdrawable !== value * 2,
-          `${what} was counted twice - the output is worth double the note`
-        )
-        throw soft(
-          `accepted ${what} (deduplicated to ${output.maxWithdrawable} msat) - an atomic refusal is the safer answer`
-        )
+        assert(output.maxWithdrawable !== value * 2, `${what} was counted twice - the output is worth double the note`)
+        throw soft(`accepted ${what} (deduplicated to ${output.maxWithdrawable} msat) - LUD-25 refuses it`)
       }
       await assertStillLive()
       reasons.push(`${what}: ${body.reason}`)
@@ -1912,18 +2021,14 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
     return reasons.join('; ')
   })
 
-  // A p1 naming a note that already exists, outstanding or burned, would
-  // credit value into a note someone else may hold the spend of - here the
-  // note given at the start, whose spend every previous holder knows.
-  // LUD-25 fixes the refusal as exactly "already in use": a WALLET paying
-  // someone's next key reads it as "try the next index".
-  await report.check('refuses a p1 naming a burned note, as "already in use"', async () => {
+  // A p naming a note that already exists, outstanding or burned, would
+  // credit value into a note someone else may hold the spend of. LUD-25
+  // fixes the refusal as exactly "already in use".
+  await report.check('refuses a p naming a burned note, as "already in use"', async () => {
     const reasons = []
     for (const [spelling, ref] of originalRefs) {
-      const body = await call({k1s: [current], p1: ref})
+      const body = await swap({k1s: [current], ps: [ref]})
       if (body.status === 'OK') {
-        // the output IS the note given at the start: adopt it by that
-        // note's own spend, and say so
         adopt(k1)
         throw new Error(
           `minted into a burned note named by its ${spelling} - the output is spendable by a spend every previous holder already knows`
@@ -1932,16 +2037,16 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
       await assertStillLive()
       assert(
         body.reason === 'already in use',
-        `refused a p1 naming the burned note by its ${spelling}, but as ${JSON.stringify(body.reason)} - LUD-25 fixes the reason as exactly "already in use"`
+        `refused a p naming the burned note by its ${spelling}, but as ${JSON.stringify(body.reason)} - LUD-25 fixes the reason as exactly "already in use"`
       )
       reasons.push(spelling)
     }
     return `refused as "already in use" by its ${reasons.join(' and by its ')}`
   })
 
-  await report.check('refuses a split whose p1 equals p2', async () => {
-    const half = wholeSats(value / 2)
-    if (half < 1000) throw soft('note too small to attempt')
+  await report.check('refuses a swap naming one p twice', async () => {
+    const half = Math.floor(value / 2)
+    if (half < 1000 || value - half < 1000) throw soft('note too small to attempt')
     const twin = freshBearer()
     const probes = [
       ['the same h twice', twin.h, twin.h],
@@ -1949,13 +2054,11 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
     ]
     const reasons = []
     for (const [what, p1, p2] of probes) {
-      const body = await call({k1s: [current], amount: half, p1, p2})
+      const body = await swap({k1s: [current], ps: [p1, p2], amounts: [half]})
       if (body.status === 'OK') {
         adopt(twin.k1)
         const output = await lookup(twin.k1)
-        throw new Error(
-          `accepted ${what} - one note now carries ${output.maxWithdrawable ?? 'nothing'} msat of what should be two notes`
-        )
+        throw new Error(`accepted ${what} - one note now carries ${output.maxWithdrawable ?? 'nothing'} msat of what should be two notes`)
       }
       await assertStillLive()
       reasons.push(`${what}: ${body.reason}`)
@@ -1963,123 +2066,82 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
     return reasons.join('; ')
   })
 
-  await report.check('never mutates on a non-GET request', async () => {
-    // LNURL endpoints are GETs. An OPTIONS preflight or a stray POST
-    // carrying the callback's query string must leave the note untouched -
-    // real HTTP stacks send both on their own initiative.
-    for (const method of ['POST', 'OPTIONS']) {
-      const fresh = freshBearer()
-      // the response - even an error - is not the assertion; the store is
-      await fetch(callback({k1s: [current], p1: fresh.h}).toString(), {method, signal: AbortSignal.timeout(15_000)})
-        .then(res => res.arrayBuffer())
-        .catch(() => {})
-      const still = await lookup(current)
-      assert(isLive(still), `a ${method} request burned the note - the mutating callback must answer GET only`)
-      const output = await lookup(fresh.k1)
-      assert(output.status === 'ERROR', `a ${method} request minted its output - the mutating callback must answer GET only`)
-    }
-    return 'POST and OPTIONS left the note untouched'
-  })
-
-  await report.check('refuses a split whose amount is not whole satoshis', async () => {
-    if (value < 3000) throw soft('note too small to attempt')
-    const amount = wholeSats(value / 2) + 500
-    const body = await call({k1s: [current], amount, p1: freshBearer().h, p2: freshBearer().h})
-    assert(
-      body.status === 'ERROR',
-      `accepted a split of ${amount} msat - a split amount MUST be whole satoshis (luds fd80cdd), or a note worth a fraction of a satoshi exists that no Lightning payment can ever melt`
-    )
+  await report.check('never mutates on an OPTIONS request', async () => {
+    const fresh = freshBearer()
+    await fetch(info.callback, {
+      method: 'OPTIONS',
+      headers: {'content-type': 'application/x-www-form-urlencoded'},
+      body: undefined,
+      signal: AbortSignal.timeout(15_000)
+    })
+      .then(res => res.arrayBuffer())
+      .catch(() => {})
+    const cb = new URL(info.callback)
+    for (const [key, v] of swapForm({k1s: [current], ps: [fresh.h]})) cb.searchParams.append(key, v)
+    await fetch(cb.toString(), {method: 'OPTIONS', signal: AbortSignal.timeout(15_000)})
+      .then(res => res.arrayBuffer())
+      .catch(() => {})
     await assertStillLive()
-    return body.reason
+    const output = await lookupRef(fresh.h)
+    assert(output.status === 'ERROR', 'an OPTIONS request minted its output')
+    return 'left the note untouched'
   })
 
-  await report.check('refuses a split whose change cannot cover the base fee', async () => {
-    if (knownBaseFee === null) throw soft('fee unknown - pass --paid to grade the fee rules')
-    if (knownBaseFee === 0) throw soft('no base fee advertised, so the rule cannot bite')
-    // Leave change exactly the base fee, so nothing is left once the fee
-    // comes out (split amounts are whole satoshis since luds fd80cdd, as is
-    // the base fee). LUD-25 says fail the whole split - "insufficient value"
-    // - rather than hand back a change note worth nothing.
-    const amount = value - knownBaseFee
-    if (amount < 1000 || amount % 1000 !== 0) {
-      throw soft('note too small to leave change short of the base fee')
+  // The last p must be worth at least 1000 msat, or the whole swap fails
+  // as "insufficient value" (luds 9f2f8b5).
+  await report.check('refuses a swap whose last p would be worth under 1000 msat', async () => {
+    if (value < 2000) throw soft('note too small to attempt')
+    const reasons = []
+    for (const amount of [value - 999, value]) {
+      const body = await swap({k1s: [current], ps: [freshBearer().h, freshBearer().h], amounts: [amount]})
+      assert(body.status === 'ERROR', `accepted a split of ${amount} msat out of ${value}, leaving ${value - amount} msat on the last p`)
+      assert(body.reason === 'insufficient value', `refused as ${JSON.stringify(body.reason)} - LUD-25 fixes it as exactly "insufficient value"`)
+      await assertStillLive()
+      reasons.push(`${value - amount} msat left`)
     }
-    const body = await call({k1s: [current], amount, p1: freshBearer().h, p2: freshBearer().h})
-    assert(
-      body.status === 'ERROR',
-      `accepted a split leaving ${value - amount} msat of change against a ${knownBaseFee} msat base fee`
-    )
-    assert(body.reason === 'insufficient value', `refused as ${JSON.stringify(body.reason)} - LUD-25 fixes it as "insufficient value"`)
-    await assertStillLive()
-    return body.reason
+    return `insufficient value, ${reasons.join(' and ')}`
   })
 
-  await report.check('split conserves value', async () => {
-    const half = wholeSats(value / 2)
-    if (half < 1000) throw soft('note too small to split')
-    if (knownBaseFee !== null && value - half < knownBaseFee + 1) {
-      throw soft('note too small to split past the advertised base fee')
+  // Swaps are free and amounts are whole millisatoshis (luds 67fbf61): a
+  // split into three, at amounts no whole satoshi divides, and back.
+  await report.check('a swap conserves value to the millisatoshi', async () => {
+    const first = Math.floor(value / 3) + 1
+    const second = Math.floor(value / 3) - 1
+    if (second < 1000 || value - first - second < 1000) throw soft('note too small to split in three')
+    const outs = [freshBearer(), freshBearer(), freshBearer()]
+    const body = await swap({k1s: [current], ps: outs.map(o => o.h), amounts: [first, second]})
+    assert(body.status === 'OK', `refused a split into ${first}, ${second} and the rest: ${body.reason}`)
+    const values = []
+    for (const [i, o] of outs.entries()) {
+      const r = await lookup(o.k1)
+      assert(r.status !== 'ERROR', `split output ${i} is not spendable: ${r.reason}`)
+      values.push(r.maxWithdrawable)
+      noteCertificate(`a split, output ${i}`, swapCertificate(body, i), o.q, r.maxWithdrawable)
     }
-    const a = freshBearer()
-    const b = freshBearer()
-    const body = await call({k1s: [current], amount: half, p1: a.h, p2: b.h})
-    assert(body.status === 'OK', `refused: ${body.reason}`)
-
-    const valueOf = async note => {
-      const r = await lookup(note.k1)
-      assert(r.status !== 'ERROR', `split output is not spendable: ${r.reason}`)
-      return r.maxWithdrawable
-    }
-    const [va, vb] = [await valueOf(a), await valueOf(b)]
-    noteCertificate('a split, first output', body, a.q, va)
-    noteCertificate('a split, change', body, b.q, vb, {change: true})
-    assert(
-      va === half,
-      `asked to split off ${half}, got ${va} - any split fee comes out of change, never the requested amount`
-    )
-    if (knownBaseFee !== null) {
-      const expectedChange = value - half - knownBaseFee
-      assert(
-        vb === expectedChange,
-        `change was ${vb} msat - LUD-25 says total minus amount minus the base fee, ${expectedChange}`
-      )
-    } else {
-      assert(va + vb <= value, `split created value: ${va} + ${vb} > ${value}`)
-    }
-
-    // put it back together so the runner ends holding one note
+    // whatever happens next, the grader holds what it can merge back
     const merged = freshBearer()
-    const mbody = await call({k1s: [a.k1, b.k1], p1: merged.h})
-    assert(mbody.status === 'OK', `merge refused: ${mbody.reason}`)
-    adopt(merged.k1)
-    const total = await valueOf(merged)
-    noteCertificate('a merge', mbody, merged.q, total)
-    if (knownBaseFee !== null) {
-      assert(
-        total === va + vb + knownBaseFee,
-        `a merge of 2 notes refunds one base fee per LUD-25: expected ${va + vb + knownBaseFee}, got ${total}`
-      )
-    } else {
-      assert(total >= va + vb && total <= value, `merge did not conserve value: ${va} + ${vb} became ${total}`)
-    }
-    return `${va} + ${vb}, merged back to ${total}`
+    const mbody = await swap({k1s: outs.map(o => o.k1), ps: [merged.h]})
+    if (mbody.status === 'OK') adopt(merged.k1)
+    const expected = [first, second, value - first - second]
+    assert(
+      values.every((v, i) => v === expected[i]),
+      `asked for ${expected.join(' + ')}, got ${values.join(' + ')} - each p but the last is worth its amount, the last the rest, and swaps are free`
+    )
+    assert(mbody.status === 'OK', `the merge back was refused: ${mbody.reason}`)
+    const total = (await lookup(merged.k1)).maxWithdrawable
+    noteCertificate('a merge', swapCertificate(mbody, 0), merged.q, total)
+    assert(total === value, `a merge of ${values.join(' + ')} gave ${total} - swaps are free`)
+    return `${values.join(' + ')}, merged back to ${total}`
   })
 
-  // A rotate, split or merge is a GET, and HTTP stacks retry a GET when
-  // the connection they used is dropped: Go's net/http retries one that
-  // failed on a reused idle connection, the JDK's HttpClient retries
-  // idempotent methods with no switch to turn it off. The retry is byte
-  // identical. A SERVICE that answers it as an already-spent input tells
-  // the holder the mutation never happened, and a holder that believes it
-  // discards the only copy of a spend the SERVICE really did mint a note
-  // against. Nobody is told; the money is simply gone.
-  //
-  // This is a MUST. A retry must replay the original success and must not
-  // burn or alter either output. And it is matched on the notes the
-  // request names, not the strings naming them: a wallet that rebuilt the
-  // request, or a proxy that normalised it, may spell the same spend or the
-  // same output another way (luds 6e865b1).
-  await report.check('replays a retried mutation rather than refusing it', async () => {
+  // HTTP stacks retry a request whose connection they lost, and a WALLET
+  // retries one whose outcome it never heard. A SERVICE answering the retry
+  // as an already-spent input tells the holder the swap never happened, and
+  // a holder that believes it discards the only copy of a spend the SERVICE
+  // really did mint a note against. A MUST: the retry returns the original
+  // success, matched on the notes it names, not the strings naming them -
+  // and a request that differs is no retry, but a p already in use.
+  await report.check('replays a retried swap rather than refusing it', async () => {
     const liveValue = async spend => {
       const r = await lookup(spend)
       return isLive(r) ? r.maxWithdrawable : null
@@ -2088,14 +2150,14 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
     // --- a rotate, retried ---
     const prior = current
     const fresh = freshBearer()
-    const first = await call({k1s: [prior], p1: fresh.h})
+    const first = await swap({k1s: [prior], ps: [fresh.h]})
     assert(first.status === 'OK', `the rotate itself was refused: ${first.reason}`)
     adopt(fresh.k1)
     const minted = await liveValue(fresh.k1)
     assert(minted !== null, 'the rotate reported OK but minted nothing')
-    noteCertificate('a rotate', first, fresh.q, minted)
+    noteCertificate('a rotate', swapCertificate(first, 0), fresh.q, minted)
 
-    const retried = await call({k1s: [prior], p1: fresh.h})
+    const retried = await swap({k1s: [prior], ps: [fresh.h]})
     const stillThere = await liveValue(fresh.k1)
     assert(stillThere !== null, 'the retried rotate burned the note the first one minted - a retry must never destroy value')
     assert(stillThere === minted, `the retried rotate changed the note's value: ${minted} -> ${stillThere}`)
@@ -2103,60 +2165,63 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
       retried.status === 'OK',
       `a retried rotate is answered "${retried.reason}" while the note it minted is live and worth ${stillThere} msat`
     )
-    assert(retried.c === first.c, 'a retried rotate returned a different certificate (c) than the original')
+    // a retry MAY carry fresh certificates (luds fd80cdd), never none
+    assert(Array.isArray(retried.c) && retried.c.length === 1, `a retried rotate answered c ${JSON.stringify(retried.c)?.slice(0, 60)}, not one certificate per p`)
 
     // --- the same rotate, retried in other spellings ---
     const respelt = [
-      ...(respell(prior) ? [['its note by the full cw1 rather than the preimage', {k1s: [respell(prior)], p1: fresh.h}]] : []),
-      ['its output by cp1 rather than hex h', {k1s: [prior], p1: fresh.cp1}]
+      ...(respell(prior) ? [['its note by the full cw1 rather than the preimage', {k1s: [respell(prior)], ps: [fresh.h]}]] : []),
+      ['its output by cp1 rather than hex h', {k1s: [prior], ps: [fresh.cp1]}]
     ]
     for (const [what, params] of respelt) {
-      const again = await call(params)
+      const again = await swap(params)
       const unchanged = await liveValue(fresh.k1)
       assert(unchanged === minted, `a retried rotate naming ${what} changed the note it minted: ${minted} -> ${unchanged}`)
       assert(
         again.status === 'OK',
         `a retried rotate naming ${what} is answered "${again.reason}" - LUD-25 matches a retry on the notes it names, not the strings naming them`
       )
-      assert(again.c === first.c, `a retried rotate naming ${what} returned a different certificate than the original`)
     }
 
-    // --- a split, retried ---
-    // p2 and the change amount are part of what makes a request the same
-    // request, so a rotate on its own does not cover it.
-    const half = wholeSats(minted / 2)
-    if (half < 1000 || (knownBaseFee !== null && minted - half < knownBaseFee + 1)) {
+    // --- a split, retried, then reordered ---
+    const half = Math.floor(minted / 2)
+    if (half < 1000 || minted - half < 1000) {
       throw soft('a rotate replays, in every spelling; note too small to exercise a split retry')
     }
     const a = freshBearer()
     const b = freshBearer()
-    const split = {k1s: [current], amount: half, p1: a.h, p2: b.h}
-    const splitFirst = await call(split)
-    if (splitFirst.status !== 'OK') {
-      throw new Error(`the split itself was refused: ${splitFirst.reason}`)
-    }
+    const split = {k1s: [current], ps: [a.h, b.h], amounts: [half]}
+    const splitFirst = await swap(split)
+    if (splitFirst.status !== 'OK') throw new Error(`the split itself was refused: ${splitFirst.reason}`)
     const [va, vb] = [await liveValue(a.k1), await liveValue(b.k1)]
-    noteCertificate('a split, first output', splitFirst, a.q, va)
-    noteCertificate('a split, change', splitFirst, b.q, vb, {change: true})
-    const splitRetried = await call(split)
+    noteCertificate('a split, first output', swapCertificate(splitFirst, 0), a.q, va)
+    noteCertificate('a split, change', swapCertificate(splitFirst, 1), b.q, vb)
+    const splitRetried = await swap(split)
+    const reordered = await swap({k1s: [current], ps: [b.h, a.h], amounts: [minted - half]})
     const [va2, vb2] = [await liveValue(a.k1), await liveValue(b.k1)]
-    assert(va2 === va && vb2 === vb, `the retried split changed its outputs: ${va}/${vb} -> ${va2}/${vb2}`)
+
+    // put the two halves back together, so the runner ends holding one note
+    const merged = freshBearer()
+    const mergeBody = await swap({k1s: [a.k1, b.k1], ps: [merged.h]})
+    if (mergeBody.status === 'OK') {
+      adopt(merged.k1)
+      noteCertificate('a merge', swapCertificate(mergeBody, 0), merged.q, await liveValue(merged.k1))
+    }
+
+    assert(va2 === va && vb2 === vb, `a retried or reordered split changed its outputs: ${va}/${vb} -> ${va2}/${vb2}`)
     assert(
       splitRetried.status === 'OK',
       `a retried split is answered "${splitRetried.reason}" while both its outputs are live`
     )
-    assert(splitRetried.c === splitFirst.c, 'a retried split returned a different certificate (c) than the original')
-    assert(splitRetried.c2 === splitFirst.c2, 'a retried split returned a different change certificate (c2) than the original')
-
-    // put the two halves back together, so the runner ends holding one note
-    const merged = freshBearer()
-    const mergeBody = await call({k1s: [a.k1, b.k1], p1: merged.h})
-    if (mergeBody.status === 'OK') {
-      adopt(merged.k1)
-      noteCertificate('a merge', mergeBody, merged.q, await liveValue(merged.k1))
-    }
-
-    return 'a rotate replays byte for byte and respelt, and so does a split'
+    assert(
+      Array.isArray(splitRetried.c) && splitRetried.c.length === 2,
+      `a retried split answered c ${JSON.stringify(splitRetried.c)?.slice(0, 60)}, not one certificate per p`
+    )
+    assert(
+      reordered.status === 'ERROR' && reordered.reason === 'already in use',
+      `the same split with its p in another order answered ${JSON.stringify(reordered).slice(0, 120)} - it is no retry, and its p are outstanding: exactly "already in use"`
+    )
+    return 'a rotate replays byte for byte and respelt, so does a split, and a reordered split is "already in use"'
   })
 
   await report.check('refuses a replayed burn', async () => {
@@ -2164,7 +2229,7 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
     const reasons = []
     for (const [what, spend] of probes) {
       const fresh = freshBearer()
-      const body = await call({k1s: [spend], p1: fresh.h})
+      const body = await swap({k1s: [spend], ps: [fresh.h]})
       if (body.status === 'OK') {
         adopt(fresh.k1)
         throw new Error(`a note burned earlier was spent again by ${what}`)
@@ -2200,10 +2265,10 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
   const leaveTree = async ways => {
     for (const [what, spend] of ways) {
       const home = freshBearer()
-      const body = await call({k1s: [spend], p1: home.h})
+      const body = await swap({k1s: [spend], ps: [home.h]})
       if (body.status === 'OK') {
         adopt(home.k1)
-        noteCertificate('the rotate out of the script tree', body, home.q, tree.value)
+        noteCertificate('the rotate out of the script tree', swapCertificate(body, 0), home.q, tree.value)
         tree = null
         return what
       }
@@ -2233,7 +2298,7 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
       {script: new Uint8Array([...bearerLeaf(sha256(secrets[2])), 0x50]), version: 0xc0}
     ])
     const cp1 = encodeCp1(built.outputKey)
-    const body = await call({k1s: [cw1], p1: cp1})
+    const body = await swap({k1s: [cw1], ps: [cp1]})
     assert(body.status === 'OK', `refused a rotate spent by the note's full cw1: ${body.reason}`)
     const home = built.spend(0, [secrets[0]])
     const q = bytesToHex(built.outputKey)
@@ -2247,12 +2312,10 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
       keyPath: keyPathSpend(tweakSecretKey(internal, built.tweak), domain)
     }
     adopt(home)
-    noteCertificate('the rotate into the script tree', body, q, tree.value)
+    noteCertificate('the rotate into the script tree', swapCertificate(body, 0), q, tree.value)
 
     const inTree = await lookup(home)
     if (inTree.status === 'ERROR') {
-      // It took the value but cannot open the leaf meant to bring it back.
-      // Get it home by any other path before saying so.
       const via = await leaveTree([
         ['the hashlock leaf', home],
         ['the key path', tree.keyPath]
@@ -2267,19 +2330,18 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
 
   // A spend a mint must refuse, tried at the informational GET and at the
   // callback. The GET must refuse it too: LUD-25 has it verify the spend in
-  // full, so a holder checking a note it was handed learns whether the
-  // spend really opens it.
+  // full.
   const refusedOnTree = (name, why, spendOf) =>
     report.check(name, async () => {
       if (!tree) throw soft('there is no script-tree note to probe - see the check above')
       const spend = spendOf(tree)
       const asked = await lookup(spend)
       const out = freshBearer()
-      const body = await call({k1s: [spend], p1: out.h})
+      const body = await swap({k1s: [spend], ps: [out.h]})
       if (body.status === 'OK') {
         const lost = tree.value
         adopt(out.k1)
-        noteCertificate('a rotate the mint should have refused', body, out.q, lost)
+        noteCertificate('a rotate the mint should have refused', swapCertificate(body, 0), out.q, lost)
         tree = null
         throw new Error(`spent the note by ${why} - anyone who saw that spend could have taken the value`)
       }
@@ -2358,7 +2420,7 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
     const q = bytesToHex(pk)
     const before = await lookup(current)
     assert(isLive(before), `the note held here no longer opens: ${whyNotLive(before)}`)
-    const body = await call({k1s: [current], p1: encodeCp1(pk)})
+    const body = await swap({k1s: [current], ps: [encodeCp1(pk)]})
     assert(body.status === 'OK', `refused a rotate into a cp1: ${body.reason} - LUD-25 has a SERVICE credit any cp1 it is given`)
     keyNote = {
       secretKey,
@@ -2370,7 +2432,7 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
       forged: encodeCk1(pk, schnorr.sign(sha256(utf8ToBytes('not the sighash')), secp256k1.utils.randomSecretKey()))
     }
     adopt(keyNote.ck1)
-    noteCertificate('the rotate into a key-path note', body, q, keyNote.value)
+    noteCertificate('the rotate into a key-path note', swapCertificate(body, 0), q, keyNote.value)
     return `rotated into cp1<${q.slice(0, 12)}...>`
   })
 
@@ -2383,7 +2445,7 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
       const body = await lookup(spend)
       assert(
         body.status === 'ERROR',
-        `answered for ${what} as though it opened the note - LUD-25 has the informational GET verify the spend in full, so a holder learns whether the spend it holds really opens the note`
+        `answered for ${what} as though it opened the note - LUD-25 has the informational GET verify the spend in full`
       )
     }
     return 'refused a ck1 signed for another domain and one signed by another key'
@@ -2392,10 +2454,10 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
   await report.check('refuses a ck1 bound to another domain', async () => {
     if (!keyNote) throw soft('there is no key-path note to probe - see the check above')
     const out = freshBearer()
-    const body = await call({k1s: [keyNote.elsewhere], p1: out.h})
+    const body = await swap({k1s: [keyNote.elsewhere], ps: [out.h]})
     if (body.status === 'OK') {
       adopt(out.k1)
-      noteCertificate('a rotate the mint should have refused', body, out.q, keyNote.value)
+      noteCertificate('a rotate the mint should have refused', swapCertificate(body, 0), out.q, keyNote.value)
       keyNote = null
       throw new Error(`spent the note by a ck1 signed for other.invalid, not ${domain} - a signature any mint has seen can be replayed here`)
     }
@@ -2408,10 +2470,10 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
     if (!keyNote) throw soft('there is no key-path note to spend - see the checks above')
     const byKey = await lookup(keyNote.ck1)
     const home = freshBearer()
-    const body = await call({k1s: [keyNote.ck1], p1: home.h})
+    const body = await swap({k1s: [keyNote.ck1], ps: [home.h]})
     if (body.status === 'OK') {
       adopt(home.k1)
-      noteCertificate('the rotate out of the key-path note', body, home.q, keyNote.value)
+      noteCertificate('the rotate out of the key-path note', swapCertificate(body, 0), home.q, keyNote.value)
     } else {
       throw new Error(
         `refused a ck1 signed over the canonical spend transaction for ${domain}: ${body.reason}. The value is still at cp1<${keyNote.q}>, spendable by ${keyNote.ck1}`
@@ -2420,15 +2482,15 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
     assert(byKey.status !== 'ERROR', `the callback took the ck1, but the informational GET refused it: ${byKey.reason}`)
     assert(byKey.maxWithdrawable === keyNote.value, `the key-path note is worth ${byKey.maxWithdrawable} by its ck1, not ${keyNote.value}`)
     assert(String(byKey.k1 ?? '').toLowerCase() === keyNote.ck1, 'the informational GET by ck1 did not echo the ck1 it was queried with')
-    noteCertificate('the informational GET of the key-path note', byKey, keyNote.q, byKey.maxWithdrawable)
+    noteCertificate('the informational GET of the key-path note', infoCertificate(byKey), keyNote.q, byKey.maxWithdrawable)
     keyNote = null
     return `bound to ${domain}, and spent home to a bearer note`
   })
 
-  // Every certificate the mint handed back, wherever it came from. LUD-25
-  // has a SERVICE certify every note (a MUST since luds fd80cdd), and a certificate is only
-  // any use offline if it signs exactly (hex(Q), value): one that does not
-  // is a wallet rejecting a good note, so it fails.
+  // Every certificate the mint handed back, wherever it came from. A
+  // certificate is only any use offline if it signs exactly (hex(Q),
+  // value): one that does not is a wallet rejecting a good note, so it
+  // fails.
   await report.check('every certificate verifies over the domain, hex(Q) and the note value', async () => {
     const present = certificates.filter(c => c.sig !== null)
     const wrong = []
@@ -2442,10 +2504,10 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
     const missing = certificates.length - present.length
     if (missing > 0) {
       throw new Error(
-        `${missing} of ${certificates.length} notes came back uncertified - a SERVICE MUST certify every note it issues (luds fd80cdd)${present.length > 0 ? `; the ${present.length} certificates given all verify` : ''}`
+        `${missing} of ${certificates.length} notes came back uncertified - a SERVICE MUST certify every outstanding note it answers for${present.length > 0 ? `; the ${present.length} certificates given all verify` : ''}`
       )
     }
-    const keys = [...signedBy].map(key => (key === info.mintPubkey ? 'mintPubkey' : `previous key ${key.slice(0, 16)}...`))
+    const keys = [...signedBy].map(key => (key === mintPubkey ? 'mintPubkey' : `previous key ${key.slice(0, 16)}...`))
     return `${present.length} certificates, every one over hex(Q) and the note's value, under ${keys.join(' and ') || 'nothing'}`
   })
 

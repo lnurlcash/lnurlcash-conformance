@@ -4,6 +4,96 @@ Semantic versioning. While the LUD-25 draft is unmerged, `0.x` minor bumps
 may add or tighten checks that a previously-passing mint now fails; pin an
 exact version if you gate CI on the grade.
 
+## 0.18.0 - 2026-12-04
+
+**BREAKING: LUD-25 and LUD-26 as of luds `67fbf61`.** Every vector, the
+grader and the mock mint follow the eighteen luds commits since `fd80cdd`.
+
+What breaks for people's wallets and mints:
+
+- **One `lnurlcash` object.** Every field LUD-25 and LUD-26 add to another
+  LUD's response moves into `lnurlcash`: `withdrawLink`, `mintPubkey` and
+  `fees` on the mint payRequest; `mintPubkey`, `fees` and `c` on the
+  `withdrawRequest`; `credit` on a mint invoice. A payRequest with
+  `lnurlcash` and a `commentAllowed` of at least 64 is a mint payRequest; a
+  `withdrawRequest` without `lnurlcash` is a plain LUD-03 voucher.
+- **A swap is one POST.** Rotate, split and merge are a single swap: a
+  form-encoded POST to the callback carrying every `k1` to burn, a `p` for
+  every resulting note and one fewer `amount` than `p`. Each `p` but the last
+  is worth its `amount`, the last the rest. It answers `"c": [cs1, ...]`, one
+  per `p`. `p1`, `p2` and `c2` are gone; a GET without `pr` and a POST with
+  `pr` are refused. A melt stays LUD-03's GET.
+- **Fees only when value enters.** `fees` is `{"base_msat", "ppm"}`, no
+  longer a `Mint fees:` metadata token; every mint invoice quotes the
+  `credit` the note will hold, at least what the fees give, in whole
+  millisatoshis; under 1000 msat a mint or a swap's last `p` is refused
+  `insufficient value`. Swaps are free, and amounts are whole msat.
+- **Note states.** Every `Q` is unknown, outstanding, pending (mid-melt, or
+  named by an open mint invoice) or burned, and is answered by that state at
+  the informational GET, the callback and a mint `comment`: a `p` or comment
+  naming an outstanding or burned note is `already in use`, a pending one
+  `pending`. A retried mint request gets its open invoice back.
+- **LUD-26 proofs are BIP-340 tagged hashes:** `tagged_hash("LNURLcash/register",
+  "<domain>:<username>:<cx1>")`, and likewise `update` and `unregister`. The
+  address fee is no longer advertised; the registration's `pr` is the quote.
+  `mint@?cx1=` checks a share; a username is `a-z0-9-_.` only, `_` is
+  reserved like `mint`, and the mint payRequest is served at `_@` too. A
+  repeated POST or PUT is a retry, and PUT and DELETE for a free or held
+  username answer `unknown user`. An internal transfer is a POST, and a mint
+  `comment` naming a registered share's next keys is refused.
+
+Vectors:
+
+- `spec-vectors.json` mirrors luds `67fbf61`: `cs1` amount parsing, the
+  bearer note's time claims, a four-leaf script tree, an IDNA domain case,
+  `fees.mint` and `fees.swap`, both transcripts (LUD-25's now mints its bearer
+  note and fails a melt before settling one; LUD-26's is new), tagged-hash
+  proofs and two refused registers. The selfcheck replays both transcripts
+  against a model of the note states and the registration rules.
+- `fees.json` reads `lnurlcash.fees`, credits in whole msat and refuses under
+  1000 msat; `callbacks.json` gives a melt's query and a swap's body;
+  `responses.json` reads `c` as an array; `withdraw-info.json` and
+  `pay-request.json` use the `lnurlcash` object, quote `credit` and refuse
+  `already in use`, `pending` and `insufficient value` before invoicing;
+  `retried-mutation.json` covers swaps, melts and mint requests;
+  `lifecycle.json` lists the note states and transitions; `part2.json`'s
+  address proofs are tagged hashes.
+
+Grader:
+
+- Reads and requires the `lnurlcash` object, `fees` (the same on the
+  withdrawRequest as on the mint payRequest) and a quoted `credit`; probes
+  `insufficient value`, a retried and a second mint request, a `k1` at the
+  pay callback, and `unknown note` by `p` and `k1`. `mint@` and `_@` warn.
+- `--spend` swaps by POST: refuses a swap with no `p` or the wrong number of
+  amounts, a swap by GET and a melt by POST; splits in three at whole-msat
+  amounts and merges back to the msat; wants `insufficient value` for a last
+  `p` under 1000 msat, `already in use` for a mint comment naming a used
+  note, a reordered retry refused, and CORS on a swap's answer.
+- `--register` checks the cx1 lookup, `_` and non-`a-z0-9-_.` usernames,
+  retries of POST, PUT and DELETE, `unknown user` for PUT and DELETE on a
+  free or held name, and the refusal of a mint comment naming the share's
+  next keys. Proofs are tagged hashes.
+- The minted-value check takes `--credit` and holds the note to it, or
+  without it to at least the fee formula.
+- API: `readFees` replaces `readFeeAdvertisement` and
+  `parseAdvertisedMintFee`; `applyMintFee` no longer rounds; `MintFee` loses
+  `addressFeeMsat`; `signRegistration` and `verifyRegistration` take the
+  action first; new `registrationDigest` and `shareNoteQ`.
+
+Mock mint:
+
+- Compliant with all of the above. New defects, each caught by the
+  self-grade: `shape: 'flat'`, `feesAdvertised: false`, `quotesCredit:
+  false`, `creditRoundedToSat`, `creditBelowQuote`, `chargesSwapFees`,
+  `refusesMsatAmounts`, `swapsByGet`, `noSwapCors`, `pendingQuote:
+  'issued'`, `quoteRetry: 'fresh'`, `underscoreMint: false`, `legacyProofs`,
+  `refusesRegistrationRetry`, `noCx1Check`, `acceptsShareKeyComments`.
+- Removed with the rules they broke: `acceptsSubSatSplit`,
+  `msatExactCredit`, `roundFeeToSat`, `addressFeeChargedMsat`,
+  `registrationWithoutCx1`, and the undeclared `acceptsMissingP2` and
+  `splitIgnoresBaseFee`.
+
 ## 0.17.0 - 2026-11-16
 
 **BREAKING: LUD-25 as of luds `fd80cdd`.** Every vector, the grader and the

@@ -1,40 +1,60 @@
 {
   "version": 1,
-  "spec": "LUD-06, LUD-11, LUD-16, LUD-21, LUD-25",
-  "description": "Minting. A LUD-06 payRequest MAY advertise `withdrawLink`, the raw LUD-17 URL of the withdraw endpoint, and MUST then advertise `commentAllowed: 64`. Before paying, WALLET generates and persists a 32-byte secret and sends `comment=hex(sha256(secret))`; SERVICE rejects a missing or malformed comment before issuing an invoice. The payment preimage is settlement proof, never the bearer k1.",
+  "spec": "LUD-06, LUD-11, LUD-12, LUD-16, LUD-21, LUD-25, LUD-26",
+  "description": "Minting. A LUD-06 payRequest carrying a lnurlcash object and a commentAllowed of at least 64 is a mint payRequest (luds 3751008): lnurlcash.withdrawLink is the https:// URL of the withdraw endpoint (a WALLET also accepts LUD-17's lnurlw://), lnurlcash.mintPubkey the key its certificates verify against, and lnurlcash.fees {base_msat, ppm} what a mint credits. Before paying, the WALLET names the note it buys with comment = cp1<Q>, or a bearer note's hex h; the SERVICE refuses a missing or malformed comment, and one naming a used Q, before issuing an invoice. Every mint invoice quotes lnurlcash.credit, what the note will be worth - at least what fees give. A payRequest carrying lnurlcash without commentAllowed is a LUD-26 Lightning Address, which mints into its share and is no mint payRequest. The payment preimage is settlement proof, never the note's spend.",
   "accepted": [
     {
-      "name": "a minting payRequest",
+      "name": "a mint payRequest",
       "body": {
         "tag": "payRequest",
         "callback": "https://mint.example/p/cb",
         "minSendable": 1000,
         "maxSendable": 100000000,
-        "metadata": "[[\"text/plain\",\"a mint\"],[\"text/identifier\",\"mint@mint.example\"]]",
+        "metadata": "[[\"text/plain\",\"Mint a note at mint.example\"],[\"text/identifier\",\"mint@mint.example\"]]",
         "commentAllowed": 64,
-        "withdrawLink": "lnurlw://mint.example/w",
-        "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+        "lnurlcash": {
+          "withdrawLink": "https://mint.example/w",
+          "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+          "fees": {
+            "base_msat": 1000,
+            "ppm": 2000
+          }
+        }
       },
-      "withdrawLink": "lnurlw://mint.example/w",
-      "commentAllowed": 64,
-      "mintFee": null
-    },
-    {
-      "name": "withdrawLink in plain URL form",
-      "body": {
-        "tag": "payRequest",
-        "callback": "https://mint.example/p/cb",
-        "minSendable": 1000,
-        "maxSendable": 100000000,
-        "metadata": "[[\"text/plain\",\"a mint\"],[\"text/identifier\",\"mint@mint.example\"]]",
-        "commentAllowed": 64,
-        "withdrawLink": "https://mint.example/w",
-        "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
-      },
+      "mintPayRequest": true,
       "withdrawLink": "https://mint.example/w",
       "commentAllowed": 64,
-      "mintFee": null,
-      "why": "LUD-25 says a raw, non-bech32 URL \"as described in LUD-17\", and LUD-17 describes both the lnurlw:// scheme and the plain URL it stands for. lnurl-mint, and the spec diagram, use this form; moneyer uses lnurlw://. A WALLET MUST accept either, unchanged, and resolve it through the same LUD-17 rule as any other input"
+      "mintFee": {
+        "baseFeeMsat": 1000,
+        "feePpm": 2000
+      }
+    },
+    {
+      "name": "withdrawLink in its lnurlw:// form",
+      "body": {
+        "tag": "payRequest",
+        "callback": "https://mint.example/p/cb",
+        "minSendable": 1000,
+        "maxSendable": 100000000,
+        "metadata": "[[\"text/plain\",\"Mint a note at mint.example\"],[\"text/identifier\",\"mint@mint.example\"]]",
+        "commentAllowed": 64,
+        "lnurlcash": {
+          "withdrawLink": "lnurlw://mint.example/w",
+          "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+          "fees": {
+            "base_msat": 1000,
+            "ppm": 2000
+          }
+        }
+      },
+      "mintPayRequest": true,
+      "withdrawLink": "lnurlw://mint.example/w",
+      "commentAllowed": 64,
+      "mintFee": {
+        "baseFeeMsat": 1000,
+        "feePpm": 2000
+      },
+      "why": "withdrawLink is the https:// URL since luds fd80cdd, but a WALLET SHOULD still accept LUD-17's lnurlw:// and resolve it through the same LUD-17 rule as any other input"
     },
     {
       "name": "withdrawLink on an onion service",
@@ -43,34 +63,76 @@
         "callback": "http://mintmintmintmintmintmintmintmintmintmintmintmintmintmi.onion/p/cb",
         "minSendable": 1000,
         "maxSendable": 100000000,
-        "metadata": "[[\"text/plain\",\"a mint\"]]",
+        "metadata": "[[\"text/plain\",\"Mint a note at mint.example\"],[\"text/identifier\",\"mint@mint.example\"]]",
         "commentAllowed": 64,
-        "withdrawLink": "lnurlw://mintmintmintmintmintmintmintmintmintmintmintmintmintmi.onion/w",
-        "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+        "lnurlcash": {
+          "withdrawLink": "http://mintmintmintmintmintmintmintmintmintmintmintmintmintmi.onion/w",
+          "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+          "fees": {
+            "base_msat": 1000,
+            "ppm": 2000
+          }
+        }
       },
-      "withdrawLink": "lnurlw://mintmintmintmintmintmintmintmintmintmintmintmintmintmi.onion/w",
+      "mintPayRequest": true,
+      "withdrawLink": "http://mintmintmintmintmintmintmintmintmintmintmintmintmintmi.onion/w",
       "commentAllowed": 64,
-      "mintFee": null,
-      "why": "the parser passes the link through; resolution to http:// happens when a note is built from it (see note-url.json build)"
+      "mintFee": {
+        "baseFeeMsat": 1000,
+        "feePpm": 2000
+      },
+      "why": "http:// only for an onion service"
     },
     {
-      "name": "with an advertised fee",
+      "name": "a free mint",
       "body": {
         "tag": "payRequest",
         "callback": "https://mint.example/p/cb",
         "minSendable": 1000,
         "maxSendable": 100000000,
-        "metadata": "[[\"text/plain\",\"a mint\"],[\"text/plain\",\"Mint fees: 1000,2000\"]]",
+        "metadata": "[[\"text/plain\",\"Mint a note at mint.example\"],[\"text/identifier\",\"mint@mint.example\"]]",
         "commentAllowed": 64,
-        "withdrawLink": "lnurlw://mint.example/w",
-        "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+        "lnurlcash": {
+          "withdrawLink": "https://mint.example/w",
+          "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+          "fees": {
+            "base_msat": 0,
+            "ppm": 0
+          }
+        }
       },
-      "withdrawLink": "lnurlw://mint.example/w",
+      "mintPayRequest": true,
+      "withdrawLink": "https://mint.example/w",
       "commentAllowed": 64,
+      "mintFee": {
+        "baseFeeMsat": 0,
+        "feePpm": 0
+      }
+    },
+    {
+      "name": "a LUD-26 Lightning Address",
+      "body": {
+        "tag": "payRequest",
+        "callback": "https://mint.example/lnurlp/alice/cb",
+        "minSendable": 1000,
+        "maxSendable": 100000000,
+        "metadata": "[[\"text/plain\",\"Pay alice@mint.example\"],[\"text/identifier\",\"alice@mint.example\"]]",
+        "lnurlcash": {
+          "withdrawLink": "https://mint.example/w",
+          "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+          "fees": {
+            "base_msat": 1000,
+            "ppm": 2000
+          }
+        }
+      },
+      "mintPayRequest": false,
+      "withdrawLink": "https://mint.example/w",
       "mintFee": {
         "baseFeeMsat": 1000,
         "feePpm": 2000
-      }
+      },
+      "why": "the same lnurlcash object as the mint payRequest and no commentAllowed: it mints into its share, so a WALLET MUST NOT attach a cp1 or h to it, and an internal transfer goes to its callback"
     },
     {
       "name": "an ordinary payRequest with no minting",
@@ -81,6 +143,7 @@
         "maxSendable": 100000000,
         "metadata": "[[\"text/plain\",\"not a mint\"]]"
       },
+      "mintPayRequest": false,
       "withdrawLink": null,
       "mintFee": null
     }
@@ -102,42 +165,119 @@
       }
     },
     {
-      "name": "minting payRequest without room for the required hash comment",
+      "name": "lnurlcash with a commentAllowed too short to name a note",
       "body": {
         "tag": "payRequest",
         "callback": "https://mint.example/p/cb",
         "minSendable": 1000,
         "maxSendable": 100000000,
-        "metadata": "[[\"text/plain\",\"a broken mint\"]]",
-        "withdrawLink": "lnurlw://mint.example/w",
-        "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+        "metadata": "[[\"text/plain\",\"Mint a note at mint.example\"],[\"text/identifier\",\"mint@mint.example\"]]",
+        "commentAllowed": 32,
+        "lnurlcash": {
+          "withdrawLink": "https://mint.example/w",
+          "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+          "fees": {
+            "base_msat": 1000,
+            "ppm": 2000
+          }
+        }
       },
-      "why": "current LUD-25 draft: minting is unavailable unless commentAllowed can carry exactly the 64-character hash commitment"
+      "why": "a mint payRequest needs a commentAllowed of at least 64; a Lightning Address sets none"
     },
     {
-      "name": "minting payRequest without mintPubkey",
+      "name": "a mint payRequest without mintPubkey",
       "body": {
         "tag": "payRequest",
         "callback": "https://mint.example/p/cb",
         "minSendable": 1000,
         "maxSendable": 100000000,
-        "metadata": "[[\"text/plain\",\"a mint\"]]",
+        "metadata": "[[\"text/plain\",\"Mint a note at mint.example\"],[\"text/identifier\",\"mint@mint.example\"]]",
         "commentAllowed": 64,
-        "withdrawLink": "https://mint.example/w"
+        "lnurlcash": {
+          "withdrawLink": "https://mint.example/w",
+          "fees": {
+            "base_msat": 1000,
+            "ppm": 2000
+          }
+        }
       },
-      "why": "luds fd80cdd: a SERVICE MUST publish mintPubkey in its mint payRequest, so a WALLET knows the key before it pays and can check the certificate of the note it mints"
+      "why": "a SERVICE MUST publish lnurlcash.mintPubkey, so a WALLET knows the key before it pays"
+    },
+    {
+      "name": "a mint payRequest without fees",
+      "body": {
+        "tag": "payRequest",
+        "callback": "https://mint.example/p/cb",
+        "minSendable": 1000,
+        "maxSendable": 100000000,
+        "metadata": "[[\"text/plain\",\"Mint a note at mint.example\"],[\"text/identifier\",\"mint@mint.example\"]]",
+        "commentAllowed": 64,
+        "lnurlcash": {
+          "withdrawLink": "https://mint.example/w",
+          "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+        }
+      },
+      "why": "a SERVICE MUST advertise lnurlcash.fees, so a WALLET knows what a mint credits before it asks for an invoice"
+    },
+    {
+      "name": "a mint payRequest without withdrawLink",
+      "body": {
+        "tag": "payRequest",
+        "callback": "https://mint.example/p/cb",
+        "minSendable": 1000,
+        "maxSendable": 100000000,
+        "metadata": "[[\"text/plain\",\"Mint a note at mint.example\"],[\"text/identifier\",\"mint@mint.example\"]]",
+        "commentAllowed": 64,
+        "lnurlcash": {
+          "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+          "fees": {
+            "base_msat": 1000,
+            "ppm": 2000
+          }
+        }
+      },
+      "why": "a WALLET cannot tell where the notes it mints are redeemed"
+    },
+    {
+      "name": "the fields at the top level",
+      "body": {
+        "tag": "payRequest",
+        "callback": "https://mint.example/p/cb",
+        "minSendable": 1000,
+        "maxSendable": 100000000,
+        "metadata": "[[\"text/plain\",\"a mint\"],[\"text/plain\",\"Mint fees: 1000,2000\"]]",
+        "commentAllowed": 64,
+        "withdrawLink": "https://mint.example/w",
+        "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+      },
+      "why": "the shape before luds 3751008, with the retired Mint fees token: a current WALLET finds no lnurlcash object, so no mint"
     }
   ],
   "mintCallback": {
     "accepted": [
       {
-        "name": "wallet names the freshly minted note before invoice creation",
+        "name": "the WALLET names its bearer note by its hex h",
         "amountMsat": 21000,
         "comment": "e0e77a507412b120f6ede61f62295b1a7b2ff19d3dcc8f7253e51663470c888e",
         "result": "invoice",
         "noteId": "e0e77a507412b120f6ede61f62295b1a7b2ff19d3dcc8f7253e51663470c888e",
         "bearerK1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "paymentPreimageIsBearerK1": false
+      },
+      {
+        "name": "the WALLET names a key-path note by its cp1",
+        "amountMsat": 21000,
+        "comment": "cp1nqstum4jl5qwdhtnnupfuk8kra9wrx5da4erl3nsmvzj9pd797qqlkchqp",
+        "result": "invoice",
+        "paymentPreimageIsBearerK1": false
+      },
+      {
+        "name": "a retry of an open invoice's request",
+        "amountMsat": 21000,
+        "comment": "e0e77a507412b120f6ede61f62295b1a7b2ff19d3dcc8f7253e51663470c888e",
+        "state": "named by an open mint invoice for the same amount",
+        "result": "the same invoice",
+        "why": "a mint request at the same payRequest with the same Q and amount as an open mint invoice is a retry, answered with that invoice"
       }
     ],
     "rejected": [
@@ -146,35 +286,93 @@
         "amountMsat": 21000,
         "comment": null,
         "result": "error-before-invoice",
-        "why": "an unnamed mint would make the payment preimage the money, which the current draft no longer permits"
+        "why": "an unnamed mint would make the payment preimage the money"
       },
       {
         "name": "malformed comment",
         "amountMsat": 21000,
         "comment": "not-a-32-byte-hash",
         "result": "error-before-invoice",
-        "why": "comment must be bare hex encoding of a 32-byte SHA-256 output"
+        "why": "comment is a cp1, or a bearer note's 64-hex h"
+      },
+      {
+        "name": "a comment naming an outstanding or burned note",
+        "amountMsat": 21000,
+        "comment": "e0e77a507412b120f6ede61f62295b1a7b2ff19d3dcc8f7253e51663470c888e",
+        "state": "outstanding",
+        "result": "error-before-invoice",
+        "reason": "already in use",
+        "why": "paying it would credit a note whose spend someone already holds"
+      },
+      {
+        "name": "a comment naming a pending note",
+        "amountMsat": 42000,
+        "comment": "e0e77a507412b120f6ede61f62295b1a7b2ff19d3dcc8f7253e51663470c888e",
+        "state": "named by an open mint invoice for another amount",
+        "result": "error-before-invoice",
+        "reason": "pending",
+        "why": "an open mint invoice holds its Q pending; whichever payment settled first would take it"
+      },
+      {
+        "name": "a mint that would credit under 1000 msat",
+        "amountMsat": 1999,
+        "fees": {
+          "base_msat": 1000,
+          "ppm": 0
+        },
+        "comment": "e0e77a507412b120f6ede61f62295b1a7b2ff19d3dcc8f7253e51663470c888e",
+        "result": "error-before-invoice",
+        "reason": "insufficient value",
+        "why": "no note is worth less than 1000 msat"
       }
     ]
   },
   "invoice": {
+    "fees": {
+      "base_msat": 1000,
+      "ppm": 2000
+    },
     "accepted": [
       {
-        "name": "invoice for the amount requested",
+        "name": "an invoice for the amount requested, quoting its credit",
         "requestedMsat": 21000,
         "body": {
-          "pr": "lnbc210n1pjqrstuvwxyz"
+          "pr": "lnbc210n1pjqrstuvwxyz",
+          "routes": [],
+          "lnurlcash": {
+            "credit": 19958
+          }
         },
+        "credit": 19958,
         "disposable": true,
-        "why": "LUD-11: disposable absent MUST be read as true"
+        "why": "LUD-11: disposable absent MUST be read as true. 21000 - 1000 - floor(21000 * 2000 / 1e6) = 19958"
+      },
+      {
+        "name": "a credit above what the fees give",
+        "requestedMsat": 21000,
+        "body": {
+          "pr": "lnbc210n1pjqrstuvwxyz",
+          "routes": [],
+          "lnurlcash": {
+            "credit": 21000
+          }
+        },
+        "credit": 21000,
+        "disposable": true,
+        "why": "a SERVICE MAY quote a higher credit than fees give, never a lower one; the quote is what it credits"
       },
       {
         "name": "explicitly reusable address",
         "requestedMsat": 21000,
         "body": {
           "pr": "lnbc210n1pjqrstuvwxyz",
-          "disposable": false
+          "routes": [],
+          "disposable": false,
+          "lnurlcash": {
+            "credit": 19958
+          }
         },
+        "credit": 19958,
         "disposable": false
       },
       {
@@ -182,8 +380,13 @@
         "requestedMsat": 21000,
         "body": {
           "pr": "lnbc210n1pjqrstuvwxyz",
-          "verify": "https://mint.example/verify/abc"
+          "routes": [],
+          "verify": "https://mint.example/verify/abc",
+          "lnurlcash": {
+            "credit": 19958
+          }
         },
+        "credit": 19958,
         "disposable": true,
         "verify": "https://mint.example/verify/abc"
       },
@@ -191,8 +394,13 @@
         "name": "amountless invoice passes through",
         "requestedMsat": 21000,
         "body": {
-          "pr": "lnbc1pjqrstuvwxyz"
+          "pr": "lnbc1pjqrstuvwxyz",
+          "routes": [],
+          "lnurlcash": {
+            "credit": 19958
+          }
         },
+        "credit": 19958,
         "disposable": true,
         "why": "nothing to check it against here; the SERVICE judges it later"
       }
@@ -202,9 +410,34 @@
         "name": "invoice for a different amount",
         "requestedMsat": 21000,
         "body": {
-          "pr": "lnbc220n1pjqrstuvwxyz"
+          "pr": "lnbc220n1pjqrstuvwxyz",
+          "routes": [],
+          "lnurlcash": {
+            "credit": 19958
+          }
         },
         "why": "a SERVICE answering with an invoice for another amount is broken or hostile"
+      },
+      {
+        "name": "no credit quoted",
+        "requestedMsat": 21000,
+        "body": {
+          "pr": "lnbc210n1pjqrstuvwxyz",
+          "routes": []
+        },
+        "why": "every mint invoice quotes lnurlcash.credit, and a WALLET shows it before paying (luds 3751008)"
+      },
+      {
+        "name": "a credit below what the fees give",
+        "requestedMsat": 21000,
+        "body": {
+          "pr": "lnbc210n1pjqrstuvwxyz",
+          "routes": [],
+          "lnurlcash": {
+            "credit": 19000
+          }
+        },
+        "why": "never lower than fees give: 19958 here"
       },
       {
         "name": "no invoice",
@@ -280,7 +513,16 @@
           "reason": "Not found"
         },
         "outcome": "failed",
-        "why": "luds fd80cdd: a melt verify answers LUD-21 Not found once the payment failed and the note is outstanding again. For a URL the SERVICE handed out for a melt, nothing else answers Not found"
+        "why": "a melt's verify answers an error once the payment failed and the note is outstanding again"
+      },
+      {
+        "name": "melt failed, in other words",
+        "body": {
+          "status": "ERROR",
+          "reason": "payment failed"
+        },
+        "outcome": "failed",
+        "why": "any reason (luds bbbe6ec): on an error the WALLET looks the note up, and a melt whose note is outstanding again has failed"
       }
     ],
     "rejected": [

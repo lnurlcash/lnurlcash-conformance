@@ -1,17 +1,17 @@
 {
   "version": 1,
   "spec": "LUD-25 draft (lnurl/luds#301)",
-  "description": "What counts as a retry of a mutation, and what is still a double-spend attempt. Every mutation in LUD-25 is a GET, and HTTP stacks retry a GET when the connection they used is dropped, so a SERVICE sees the byte-identical request twice and the second one arrives with its inputs already burned. A SERVICE that answers the retry as an already-spent input tells the holder the mutation never happened, and the holder discards the only copy of a secret the SERVICE really did mint a note against. Replaying the original success is therefore a MUST. The replay path is a read: it burns nothing, mints nothing and moves no balance, and returns the same signature or signatures. Anything that is NOT a retry and names a burned input is refused exactly as an ordinary double-spend is, with the same reason string, so no oracle appears for whoever is holding a burned secret.",
+  "description": "What counts as a retry, and what is still a double-spend attempt. A WALLET that never heard an outcome sends the same request again, and the second one arrives with its inputs already burned. A SERVICE that answers the retry as an already-spent input tells the holder the swap never happened, and the holder discards the only copy of a spend the SERVICE really did mint a note against. Returning the original success is therefore a MUST. The retry path is a read: it burns nothing, mints nothing and moves no balance, and returns one certificate per p, fresh ones allowed. Anything that is NOT a retry and names a burned input, or a p already credited, is refused \"already in use\", so no oracle appears for whoever is holding a burned spend.",
   "identity": [
-    "the same input k1 set, compared as a SET: a merge naming the same notes in a different order is the same merge",
-    "the same p1",
-    "the same p2, present or absent alike",
-    "the same amount, present or absent alike"
+    "the same set of input Q, compared as a SET of decoded notes: a merge naming the same notes in a different order is the same merge, and a bearer note's preimage and its cw1 are one input",
+    "the same p, decoded, in the same order",
+    "the same amounts, in the same order",
+    "how p and amount interleave in the body does not matter"
   ],
-  "provenance": "Recorded, never inferred. A SERVICE links the burned inputs to the outputs they minted and matches against that. Matching on \"a note exists at p1\" alone would let anyone holding a burned k1 and any outstanding note id pull a success out of the SERVICE.",
+  "provenance": "Recorded, never inferred. A SERVICE links the burned inputs to the outputs they minted and matches against that. Matching on \"a note exists at p\" alone would let anyone holding a burned k1 and any outstanding note pull a success out of the SERVICE.",
   "outcomes": {
-    "replay": "the original success, byte for byte: the same status, the same c and c2 where the outputs had any, and no balance moved",
-    "double-spend": "refused exactly as any other attempt to spend a burned secret, with the reason string unchanged"
+    "replay": "the original success: the same status, one certificate per p, and no balance moved",
+    "already in use": "refused exactly as any other attempt to spend a burned note, or to name an outstanding p"
   },
   "cases": [
     {
@@ -20,13 +20,19 @@
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amount": []
       },
       "retry": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amount": []
       },
       "outcome": "replay"
     },
@@ -36,17 +42,25 @@
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
-        "p2": "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4",
-        "amount": 5000
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+          "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4"
+        ],
+        "amount": [
+          5000
+        ]
       },
       "retry": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
-        "p2": "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4",
-        "amount": 5000
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+          "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4"
+        ],
+        "amount": [
+          5000
+        ]
       },
       "outcome": "replay"
     },
@@ -57,14 +71,20 @@
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amount": []
       },
       "retry": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amount": []
       },
       "outcome": "replay"
     },
@@ -75,54 +95,74 @@
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amount": []
       },
       "retry": {
         "k1": [
           "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amount": []
       },
       "outcome": "replay",
       "note": "the inputs are a set, not a sequence: this is the same merge"
     },
     {
-      "name": "the same input with a different p1",
+      "name": "the same input with a different p",
       "recorded": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amount": []
       },
       "retry": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "967ebe35961d9404b393547bc6758397ddf39c46a8bf479cab1a644f9c9b2560"
+        "p": [
+          "967ebe35961d9404b393547bc6758397ddf39c46a8bf479cab1a644f9c9b2560"
+        ],
+        "amount": []
       },
-      "outcome": "double-spend",
-      "note": "this is the ordinary double-spend attempt, and the existing refusal covers it unchanged"
+      "outcome": "already in use",
+      "note": "the ordinary double-spend attempt"
     },
     {
-      "name": "a split retried with a different p2",
+      "name": "a split retried with a different last p",
       "recorded": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
-        "p2": "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4",
-        "amount": 5000
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+          "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4"
+        ],
+        "amount": [
+          5000
+        ]
       },
       "retry": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
-        "p2": "967ebe35961d9404b393547bc6758397ddf39c46a8bf479cab1a644f9c9b2560",
-        "amount": 5000
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+          "967ebe35961d9404b393547bc6758397ddf39c46a8bf479cab1a644f9c9b2560"
+        ],
+        "amount": [
+          5000
+        ]
       },
-      "outcome": "double-spend"
+      "outcome": "already in use"
     },
     {
       "name": "a split retried with a different amount",
@@ -130,78 +170,82 @@
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
-        "p2": "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4",
-        "amount": 5000
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+          "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4"
+        ],
+        "amount": [
+          5000
+        ]
       },
       "retry": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
-        "p2": "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4",
-        "amount": 6000
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+          "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4"
+        ],
+        "amount": [
+          6000
+        ]
       },
-      "outcome": "double-spend",
-      "note": "the same outputs for a different amount is not the same request; a SERVICE that replayed it would be asked to mint two different splits over one pair of ids"
+      "outcome": "already in use",
+      "note": "the same outputs for a different amount is not the same request; a SERVICE that replayed it would be asked to mint two different splits over one set of notes"
     },
     {
-      "name": "a split retried with no p2 at all",
+      "name": "a split retried as a rotate",
       "recorded": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
-        "p2": "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4",
-        "amount": 5000
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+          "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4"
+        ],
+        "amount": [
+          5000
+        ]
       },
       "retry": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
-        "amount": 5000
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amount": []
       },
-      "outcome": "double-spend",
-      "note": "absent is not the same as present, in either direction"
+      "outcome": "already in use"
     },
     {
-      "name": "a rotate retried with an amount added",
+      "name": "a split retried with its p in the other order",
       "recorded": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+          "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4"
+        ],
+        "amount": [
+          5000
+        ]
       },
       "retry": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
-        "amount": 5000
-      },
-      "outcome": "double-spend"
-    },
-    {
-      "name": "a split retried with p1 and p2 swapped",
-      "recorded": {
-        "k1": [
-          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "p": [
+          "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4",
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
-        "p2": "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4",
-        "amount": 5000
+        "amount": [
+          5000
+        ]
       },
-      "retry": {
-        "k1": [
-          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        ],
-        "p1": "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4",
-        "p2": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
-        "amount": 5000
-      },
-      "outcome": "double-spend",
-      "note": "the outputs carry different amounts, so swapping them is a different request"
+      "outcome": "already in use",
+      "note": "the order of the p decides what each is worth, so swapping them is a different request"
     },
     {
       "name": "a merge retried naming only one of its inputs",
@@ -210,15 +254,21 @@
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amount": []
       },
       "retry": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amount": []
       },
-      "outcome": "double-spend"
+      "outcome": "already in use"
     },
     {
       "name": "a merge retried with an extra input",
@@ -227,7 +277,10 @@
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amount": []
       },
       "retry": {
         "k1": [
@@ -235,9 +288,108 @@
           "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
           "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
         ],
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amount": []
       },
-      "outcome": "double-spend"
+      "outcome": "already in use"
+    }
+  ],
+  "melts": [
+    {
+      "name": "a melt retried with the same pr",
+      "recorded": {
+        "k1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pr": "lnbc210n1pjq"
+      },
+      "state": "pending or burned by this melt",
+      "retry": {
+        "k1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pr": "lnbc210n1pjq"
+      },
+      "outcome": "replay",
+      "note": "the original OK and the same verify"
+    },
+    {
+      "name": "a melt retried after its payment failed",
+      "recorded": {
+        "k1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pr": "lnbc210n1pjq"
+      },
+      "state": "outstanding again",
+      "retry": {
+        "k1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pr": "lnbc210n1pjq"
+      },
+      "outcome": "a new melt",
+      "note": "the failed melt restored the note, so this is a new melt with a new verify"
+    },
+    {
+      "name": "the same note melted into another pr",
+      "recorded": {
+        "k1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pr": "lnbc210n1pjq"
+      },
+      "state": "pending",
+      "retry": {
+        "k1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pr": "lnbc210n1pjz"
+      },
+      "outcome": "pending"
+    },
+    {
+      "name": "the same note melted into another pr once burned",
+      "recorded": {
+        "k1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pr": "lnbc210n1pjq"
+      },
+      "state": "burned",
+      "retry": {
+        "k1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pr": "lnbc210n1pjz"
+      },
+      "outcome": "already in use"
+    }
+  ],
+  "mints": [
+    {
+      "name": "a mint request retried",
+      "recorded": {
+        "comment": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+        "amount": 21000
+      },
+      "retry": {
+        "comment": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+        "amount": 21000
+      },
+      "outcome": "replay",
+      "note": "the same payRequest, Q and amount as an open mint invoice: that invoice again"
+    },
+    {
+      "name": "a mint request for the same Q at another amount",
+      "recorded": {
+        "comment": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+        "amount": 21000
+      },
+      "retry": {
+        "comment": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+        "amount": 42000
+      },
+      "outcome": "pending"
+    },
+    {
+      "name": "a mint request retried by the cp1 of its bearer note",
+      "recorded": {
+        "comment": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+        "amount": 21000
+      },
+      "retry": {
+        "comment": "cp1t7ygura3tng8vc64squ9vjue98fdnaw9rvlj5ej7u4hg3yvj6sqql077gj",
+        "amount": 21000
+      },
+      "outcome": "replay",
+      "note": "Q is compared decoded"
     }
   ]
 }

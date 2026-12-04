@@ -1,10 +1,10 @@
 {
   "version": 1,
   "spec": "LUD-25 draft (lnurl/luds#301)",
-  "description": "LUD-25's and LUD-26's own published test vectors (lnurl/luds fd80cdd, 25-vectors.json and 26-vectors.json), rebuilt here from the primitives in exactly their shape and field names, so an implementation can load lud25 and lud26 in place of the luds files. The selfcheck compares every value with a typed copy of those files and re-derives each of them independently.",
-  "luds": "fd80cdd",
+  "description": "LUD-25's and LUD-26's own published test vectors (lnurl/luds 67fbf61, 25-vectors.json and 26-vectors.json), rebuilt here from the primitives in exactly their shape and field names, so an implementation can load lud25 and lud26 in place of the luds files. The selfcheck compares every value with a typed copy of those files and re-derives each of them independently.",
+  "luds": "67fbf61",
   "lud25": {
-    "description": "LUD-25's own test vectors (lnurl/luds fd80cdd, 25-vectors.json), rebuilt from the primitives in the same shape.",
+    "description": "LUD-25's own test vectors (lnurl/luds 67fbf61, 25-vectors.json), rebuilt from the primitives in the same shape.",
     "key_path_spend": {
       "description": "A ck1 for an arbitrary key-path note, signed with an all-zero aux_rand. The same ck1 fails at any other domain.",
       "sk": "3616b02290a133da73e758a54dbff1bf6439b4067a820cb51ca873fa4a13a96a",
@@ -55,7 +55,18 @@
           "signature": "4e72df8e2024cdb6e6e1a031306d48327aae0b4dce0b11ca959a3ee2cc69931f5e78d03c462983a2238ccbacd47722f8881eb65c89a3b0f8f4dcc67cc49a1f2d01",
           "cs1": "cs210u1feedlr3qynxmdehp5qcnqm2gxfa2uz6dec93rj54nglw9nrfjv04u7xs83rznqazywxvhtx5wu303zq7kewgngaslr6de3nucjdp7tgpddyayqqergmft"
         }
-      ]
+      ],
+      "hrp": {
+        "cs10n": 1000,
+        "cs10000p": 1000,
+        "cs210u": 21000000,
+        "cs1": 100000000000,
+        "cs": null,
+        "cs0n": null,
+        "cs15p": null
+      },
+      "same_as_first": "cs10000p1qtyekghmuysd2eu3qwtgg9v47hxlsa64lcd2l7v2rnrcqagccl8st2cav4as2pewnghel0mm0u88ql2qle03z6gyu34h84vsn6ky67gpddyayqqadhs84",
+      "refused": "cs10n1qtyekghmuysd2eu3qwtgg9v47hxlsa64lcd2l7v2rnrcqagccl8st2cav4as2pewnghel0mm0u88ql2qle03z6gyu34h84vsn6ky67gyddyayqqf2lw29"
     },
     "bearer_note": {
       "description": "A bearer note: both short forms, its full cw1, and a cs1 from the certificates SERVICE key.",
@@ -77,7 +88,31 @@
         "signature": "3057392135669d5cbb19397762fb5a16a3fbe23a684f8d2a0848858dd4bc72ff4727d441ec50a0a987450a090533067dd4ff870a7928ad9bb96845f06890074301",
         "cs1": "cs10n1xptnjgf4v6w4ewce89mk9766z63lhc36dp8c62sgfzzcm49uwtl5wf75g8k9pg9fsazs5zg9xvr8m48lsu98j29dnwuks30sdzgqwscpddyayqqc3yf72"
       },
-      "note_url": "lnurlw://mint.example/w?k1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&c=cs10n1xptnjgf4v6w4ewce89mk9766z63lhc36dp8c62sgfzzcm49uwtl5wf75g8k9pg9fsazs5zg9xvr8m48lsu98j29dnwuks30sdzgqwscpddyayqqc3yf72"
+      "note_url": "lnurlw://mint.example/w?k1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&c=cs10n1xptnjgf4v6w4ewce89mk9766z63lhc36dp8c62sgfzzcm49uwtl5wf75g8k9pg9fsazs5zg9xvr8m48lsu98j29dnwuks30sdzgqwscpddyayqqc3yf72",
+      "claims": [
+        {
+          "locktime": 1800000000,
+          "sequence": 4194306,
+          "cw1": "cw1ddyayqqqgqqqyqpr4qsxxrwd99nvgvmxjyf9gj9mkfd5laqj5jw8xtdjez4urwzcr0t3phv8qqsuq5yjnd6vrgzf2jmckjmqxh5h5hs83fdq728vjm2500lwnt8gqwkqqqsqqqgzqvzq2ps8pqys5zcvp58q7yq3zgf3g9gkzuvpjxsmrsw3u8c8s0fg6",
+          "expect": {
+            "1799999999": "refused",
+            "1800000000": "refused",
+            "1800000024": "accepted"
+          }
+        },
+        {
+          "locktime": 500000,
+          "sequence": 4294967295,
+          "cw1": "cw1qqr6zg8lllll7qpr4qsxxrwd99nvgvmxjyf9gj9mkfd5laqj5jw8xtdjez4urwzcr0t3phv8qqsuq5yjnd6vrgzf2jmckjmqxh5h5hs83fdq728vjm2500lwnt8gqwkqqqsqqqgzqvzq2ps8pqys5zcvp58q7yq3zgf3g9gkzuvpjxsmrsw3u8cg6jdcy",
+          "expect": "refused"
+        },
+        {
+          "locktime": 0,
+          "sequence": 1,
+          "cw1": "cw1qqqqqqqqqqqqzqpr4qsxxrwd99nvgvmxjyf9gj9mkfd5laqj5jw8xtdjez4urwzcr0t3phv8qqsuq5yjnd6vrgzf2jmckjmqxh5h5hs83fdq728vjm2500lwnt8gqwkqqqsqqqgzqvzq2ps8pqys5zcvp58q7yq3zgf3g9gkzuvpjxsmrsw3u8c4kuqza",
+          "expect": "refused"
+        }
+      ]
     },
     "timelock_note": {
       "description": "Leaf <T> OP_CHECKLOCKTIMEVERIFY OP_DROP <pk> OP_CHECKSIG under BIP-341's NUMS key, T = 1800000000, signed with an all-zero aux_rand. expect maps the SERVICE's clock to its verdict: the first spend claims T, the second a time before it, which the script refuses.",
@@ -111,6 +146,74 @@
         }
       ]
     },
+    "script_tree": {
+      "description": "Four leaves under BIP-341's NUMS key, tree (hashlock, (op_success, (leaf_version, pubkey_type))), so the control blocks carry merkle paths of one, two and three hashes. hashlock is a bearer-shaped leaf whose h contains 0x50 as pushed data; it is not the bearer note of h, since its control block is not a bearer note's. op_success is OP_SUCCESS80 and leaf_version a leaf of version 0xc2, both accepted by consensus and refused by SERVICE. pubkey_type checks a signature against a 33-byte key, timelock_note's compressed, which consensus and SERVICE accept with any non-empty signature, so WALLET never builds it.",
+      "domain": "mint.example",
+      "tapleaf_hashes": {
+        "hashlock": "722181b15ab60d17c140ab0f76e502de14c0437b271abc5ad206c180318381d3",
+        "op_success": "f933d08853672a2275403f631a185860433b7a30f3dde2a4cbab45ca4cd5b5bf",
+        "leaf_version": "7f2e1235044710205aaec280e6d3075ca84a1b2f239bdcb3fe1db04234142f90",
+        "pubkey_type": "7dfd4330324a8a0c344a787dbdd3c193d679e9f924fd6221dd7470fbc40369ae"
+      },
+      "merkle_root": "9d571093732c6909d66a1d9809f971d210f54cd1378cb5f3ab038c9b3f435ebc",
+      "tweak": "90bc9b786811159267e16b0d301910af81350f5e90db4c365c28e93e894635cb",
+      "Q": "f2c3d49507e0ee31d60beabde1cecb10df8957d80e103af047cf66569e59c804",
+      "cp1": "cp17tpaf9g8urhrr4sta277rnktzr0cj47cpcgr4uz8ean9d8jeeqzqxpykvf",
+      "spends": [
+        {
+          "leaf": "hashlock",
+          "leaf_version": "c0",
+          "script": "a820608302c44d6e2d24969d34232ade4bc124f6fad90a252e3277f4818a17c4508887",
+          "control_block": "c050929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac04631746a53b4191d985ee5d1a254599b2334d3e2c32089640632477defe88a9a",
+          "locktime": 0,
+          "sequence": 4294967295,
+          "witness": [
+            "c17e56ccdede97b2cc75f6859e2d61fed65c6c501027f871a30eeda13efe7b40"
+          ],
+          "cw1": "cw1qqqqqq8lllll7qpr4qsxpqczc3xkutfyj6wngge2me9uzf8kltvs5ffwxfmlfqv2zlz9pzy8qpquq5yjnd6vrgzf2jmckjmqxh5h5hs83fdq728vjm2500lwnt8gqwkqgcchg6jnksv3mxz7uhg6y4zenv3nf5lzcvsgjeqxxfrhmmlg32dqqgxp0etvehk7j7evca0ksk0z6c076ewxc5qsylu8rgcwaksnalnmgqt9v4wg",
+          "consensus": "accepted",
+          "expect": "accepted"
+        },
+        {
+          "leaf": "op_success",
+          "leaf_version": "c0",
+          "script": "50",
+          "control_block": "c050929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac096d6f7bcb542f7fe752898f7c28ac2e87f775916580cccd31352a043ddce0d19722181b15ab60d17c140ab0f76e502de14c0437b271abc5ad206c180318381d3",
+          "locktime": 0,
+          "sequence": 4294967295,
+          "witness": [],
+          "cw1": "cw1qqqqqq8lllll7qqp2qqxrszsj2dhfsdqf92t0z6tvq67j7j7q7995regajtd23ala6dvaqp6cztddaauk4p00ln49zv00s52ct587a6ezevqenxnzdf2qs7aecx3ju3psxc44dsdzlq5p2c0wmjs9hs5cpphkfc6h3ddypkpsqcc8qwnd50yrc",
+          "consensus": "accepted",
+          "expect": "refused"
+        },
+        {
+          "leaf": "leaf_version",
+          "leaf_version": "c2",
+          "script": "51",
+          "control_block": "c250929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac07dfd4330324a8a0c344a787dbdd3c193d679e9f924fd6221dd7470fbc40369aef933d08853672a2275403f631a185860433b7a30f3dde2a4cbab45ca4cd5b5bf722181b15ab60d17c140ab0f76e502de14c0437b271abc5ad206c180318381d3",
+          "locktime": 0,
+          "sequence": 4294967295,
+          "witness": [],
+          "cw1": "cw1qqqqqq8lllll7qqp2yqgrsjsj2dhfsdqf92t0z6tvq67j7j7q7995regajtd23ala6dvaqp6cp7l6sesxf9g5rp5ffu8m0wncxfav70flyj06c3pm468p77yqd56a7fn6zy9xee2yf65q0mrrgv9sczr8darpu7au2jvh269efxdtddlwgscrv26kcx30s2q4v8hdegzmc2vqsmmyudtckkjqmqcqvvrs8fsx33s53",
+          "consensus": "accepted",
+          "expect": "refused"
+        },
+        {
+          "leaf": "pubkey_type",
+          "leaf_version": "c0",
+          "script": "210348711c155a7403e2b10da4a69803a0efb6aa5324e8a25fa774fed47e8da2da88ac",
+          "control_block": "c050929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac07f2e1235044710205aaec280e6d3075ca84a1b2f239bdcb3fe1db04234142f90f933d08853672a2275403f631a185860433b7a30f3dde2a4cbab45ca4cd5b5bf722181b15ab60d17c140ab0f76e502de14c0437b271abc5ad206c180318381d3",
+          "locktime": 0,
+          "sequence": 4294967295,
+          "witness": [
+            "01"
+          ],
+          "cw1": "cw1qqqqqq8lllll7qpryyp5suguz4d8gqlzkyx6ff5cqwswld422vjw3gjl5a60a4r73k3d4z9vqzquq5yjnd6vrgzf2jmckjmqxh5h5hs83fdq728vjm2500lwnt8gqwkq0uhpydgygugzqk4wc2qwd5c8tj5y5xe0ywdaevl7rkcyydq597g0jv7s3pfkw23zw4qr7cc6rpvxqsem0gc08h0z5n96k3w2fn2mt0mjyxqmzk4kp5tuzs9tpamw2qk7znqyx7e8r27945sxcxqrrqup6vqqzqg43m7rs",
+          "consensus": "accepted",
+          "expect": "accepted"
+        }
+      ]
+    },
     "domains": {
       "description": "withdrawLink to domain.",
       "cases": {
@@ -119,104 +222,121 @@
         "https://user:pass@mint.example/w": "mint.example",
         "lnurlw://mint.example/w": "mint.example",
         "LNURL1DP68GURN8GHJ7MTFDE6ZUETCV9KHQMR99AMST60YTL": "mint.example",
-        "https://Bücher.example/w": "xn--bcher-kva.example",
+        "https://BÜCHER.straße.example/w": "xn--bcher-kva.xn--strae-oqa.example",
         "http://MINTMINTMINTMINTMINTMINTMINTMINTMINTMINTMINTMINTMINT4AD.onion/w": "mintmintmintmintmintmintmintmintmintmintmintmintmint4ad.onion"
       }
     },
     "fees": {
-      "description": "Mint fees parsing (null: the fee is unknown), the credit at minting, and a split's and a merge's outputs (error true: any reason).",
-      "parse": [
-        {
-          "text_plain": "a mint",
-          "expect": {
-            "base_fee_msat": 0,
-            "fee_ppm": 0
-          }
-        },
-        {
-          "text_plain": "a mint. Mint fees: 1000,2000 and more",
-          "expect": {
-            "base_fee_msat": 1000,
-            "fee_ppm": 2000
-          }
-        },
-        {
-          "text_plain": "Mint fees: 1000,10,21000",
-          "expect": {
-            "base_fee_msat": 1000,
-            "fee_ppm": 10
-          }
-        },
-        {
-          "text_plain": "Mint fees: 1000 , 2000",
-          "expect": null
-        },
-        {
-          "text_plain": "Mint fees: 1k,2000",
-          "expect": null
-        }
-      ],
+      "description": "The credit that fees describe at minting, in whole millisatoshis (error: the invoice request is refused; SERVICE's quoted credit may be higher), and a swap's outputs, which keep the value.",
       "mint": [
         {
           "amount_msat": 100500,
-          "base_fee_msat": 0,
-          "fee_ppm": 0,
-          "credited_msat": 100000
+          "base_msat": 0,
+          "ppm": 0,
+          "credited_msat": 100500
         },
         {
           "amount_msat": 100000,
-          "base_fee_msat": 1000,
-          "fee_ppm": 2000,
-          "credited_msat": 98000
+          "base_msat": 1000,
+          "ppm": 2000,
+          "credited_msat": 98800
         },
         {
           "amount_msat": 21000999,
-          "base_fee_msat": 1000,
-          "fee_ppm": 10,
-          "credited_msat": 20999000
+          "base_msat": 1000,
+          "ppm": 10,
+          "credited_msat": 20999789
         },
         {
           "amount_msat": 2100000000000000,
-          "base_fee_msat": 0,
-          "fee_ppm": 999999,
+          "base_msat": 0,
+          "ppm": 999999,
           "credited_msat": 2100000000
-        }
-      ],
-      "split": [
-        {
-          "value_in_msat": 10000000,
-          "amount_msat": 4000000,
-          "base_fee_msat": 1000,
-          "p1_msat": 4000000,
-          "p2_msat": 5999000
         },
         {
-          "value_in_msat": 10000000,
-          "amount_msat": 4000500,
-          "base_fee_msat": 1000,
-          "error": true
-        },
-        {
-          "value_in_msat": 10000000,
-          "amount_msat": 9999000,
-          "base_fee_msat": 1000,
+          "amount_msat": 1999,
+          "base_msat": 1000,
+          "ppm": 0,
           "error": "insufficient value"
         }
       ],
-      "merge": [
+      "swap": [
         {
           "values_in_msat": [
-            1000000,
-            2000000,
-            3000000
+            10000000
           ],
-          "base_fee_msat": 1000,
-          "value_out_msat": 6002000
+          "amounts_msat": [
+            4000000
+          ],
+          "values_out_msat": [
+            4000000,
+            6000000
+          ]
+        },
+        {
+          "values_in_msat": [
+            4000000,
+            6000000
+          ],
+          "amounts_msat": [],
+          "values_out_msat": [
+            10000000
+          ]
+        },
+        {
+          "values_in_msat": [
+            4000000,
+            6000000
+          ],
+          "amounts_msat": [
+            3000000,
+            2000000
+          ],
+          "values_out_msat": [
+            3000000,
+            2000000,
+            5000000
+          ]
+        },
+        {
+          "values_in_msat": [
+            3000000,
+            2000000,
+            5000000
+          ],
+          "amounts_msat": [
+            6000000
+          ],
+          "values_out_msat": [
+            6000000,
+            4000000
+          ]
+        },
+        {
+          "values_in_msat": [
+            10000000
+          ],
+          "amounts_msat": [
+            4000500
+          ],
+          "values_out_msat": [
+            4000500,
+            5999500
+          ]
+        },
+        {
+          "values_in_msat": [
+            10000000
+          ],
+          "amounts_msat": [
+            10000000
+          ],
+          "error": "insufficient value"
         }
       ]
     },
     "transcripts": {
-      "description": "In order, at a SERVICE on mint.example with Mint fees: 1000,0, whose bearer note holds 10000000 msat. Certificates are by the certificates key at t = 1800000000; <pr> is any BOLT-11 invoice for the note's value, <verify> the unguessable verify URL its melt returns and <preimage> the preimage of <pr>; an event step marks something that happens outside the requests. Key-path notes are A (key_path_spend's) and B, C, D, unknown, each with sk sha256(\"LUD-25 transcript note <name>\").",
+      "description": "In order, at a SERVICE on mint.example with fees {\"base_msat\": 1000, \"ppm\": 0} and no notes yet, which mints the bearer note. Certificates are by the certificates key at t = 1800000000; <mint pr> is the mint invoice, <pr> any BOLT-11 invoice for the note's value or without an amount, <verify> and <verify 2> the unguessable verify URLs of the two melts of <pr>, and <preimage> the preimage of <pr>; <reason> is any reason; a POST step lists its form-encoded body; an event step marks something that happens outside the requests. Key-path notes are A (key_path_spend's) and B to I and unknown, each with sk sha256(\"LUD-25 transcript note <name>\").",
       "steps": [
         {
           "request": "GET https://mint.example/.well-known/lnurlp/mint",
@@ -225,10 +345,90 @@
             "callback": "https://mint.example/lnurlp/mint/cb",
             "minSendable": 2000,
             "maxSendable": 100000000000,
-            "metadata": "[[\"text/plain\",\"Mint fees: 1000,0\"]]",
-            "withdrawLink": "https://mint.example/w",
+            "metadata": "[[\"text/plain\",\"Mint a note at mint.example\"]]",
             "commentAllowed": 64,
-            "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d"
+            "lnurlcash": {
+              "withdrawLink": "https://mint.example/w",
+              "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d",
+              "fees": {
+                "base_msat": 1000,
+                "ppm": 0
+              }
+            }
+          }
+        },
+        {
+          "request": "GET https://mint.example/lnurlp/mint/cb?amount=10001000&comment=630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+          "response": {
+            "pr": "<mint pr>",
+            "routes": [],
+            "lnurlcash": {
+              "credit": 10000000
+            }
+          }
+        },
+        {
+          "request": "GET https://mint.example/w?p=630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+          "response": {
+            "tag": "withdrawRequest",
+            "callback": "https://mint.example/w/cb",
+            "defaultDescription": "",
+            "minWithdrawable": 0,
+            "maxWithdrawable": 0,
+            "payLink": "https://mint.example/.well-known/lnurlp/mint",
+            "lnurlcash": {
+              "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d",
+              "fees": {
+                "base_msat": 1000,
+                "ppm": 0
+              }
+            }
+          }
+        },
+        {
+          "request": "GET https://mint.example/lnurlp/mint/cb?amount=10001000&comment=630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+          "response": {
+            "pr": "<mint pr>",
+            "routes": [],
+            "lnurlcash": {
+              "credit": 10000000
+            }
+          }
+        },
+        {
+          "request": "GET https://mint.example/lnurlp/mint/cb?amount=20001000&comment=630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+          "response": {
+            "status": "ERROR",
+            "reason": "pending"
+          }
+        },
+        {
+          "event": "<mint pr> is paid"
+        },
+        {
+          "request": "GET https://mint.example/w?p=630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+          "response": {
+            "tag": "withdrawRequest",
+            "callback": "https://mint.example/w/cb",
+            "defaultDescription": "",
+            "minWithdrawable": 10000000,
+            "maxWithdrawable": 10000000,
+            "payLink": "https://mint.example/.well-known/lnurlp/mint",
+            "lnurlcash": {
+              "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d",
+              "fees": {
+                "base_msat": 1000,
+                "ppm": 0
+              },
+              "c": "cs100u1jgcktr828wf8y9e7g7q2pm0uwwtyrsu37qqmly6hhe5qh8t3eg64lswgpydavu2vswe70lflhqm0cfcuk8g3lc072qvy7lhh9uxwd6spddyayqqmawudu"
+            }
+          }
+        },
+        {
+          "request": "GET https://mint.example/lnurlp/mint/cb?amount=10001000&comment=cp16x9kr958xs7l9lr6glsa4ujjvzusnw6k876tfvg7t83t6eygpxpq6we0xc",
+          "response": {
+            "status": "ERROR",
+            "reason": "already in use"
           }
         },
         {
@@ -241,8 +441,14 @@
             "minWithdrawable": 10000000,
             "maxWithdrawable": 10000000,
             "payLink": "https://mint.example/.well-known/lnurlp/mint",
-            "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d",
-            "c": "cs100u1jgcktr828wf8y9e7g7q2pm0uwwtyrsu37qqmly6hhe5qh8t3eg64lswgpydavu2vswe70lflhqm0cfcuk8g3lc072qvy7lhh9uxwd6spddyayqqmawudu"
+            "lnurlcash": {
+              "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d",
+              "fees": {
+                "base_msat": 1000,
+                "ppm": 0
+              },
+              "c": "cs100u1jgcktr828wf8y9e7g7q2pm0uwwtyrsu37qqmly6hhe5qh8t3eg64lswgpydavu2vswe70lflhqm0cfcuk8g3lc072qvy7lhh9uxwd6spddyayqqmawudu"
+            }
           }
         },
         {
@@ -253,32 +459,106 @@
           }
         },
         {
-          "request": "GET https://mint.example/w/cb?k1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&p1=cp1dy9vxwyjce922wr5kqrx4vfn9u80gh9hcrsp06hqs2y3daf24x0sxpcl6z",
+          "request": "GET https://mint.example/w/cb?k1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&p=cp1dy9vxwyjce922wr5kqrx4vfn9u80gh9hcrsp06hqs2y3daf24x0sxpcl6z",
           "response": {
-            "status": "OK",
-            "c": "cs100u1ldlaj5t66rvrd4y2m799xusp89yw4n6g54wyj7l2czv8tjtc46w84jk252fl2h7wtgzxs5ud37wkmc8f9lzd0crluktf8wp9j7l7klspddyayqqr63f6k"
+            "status": "ERROR",
+            "reason": "<reason>"
           }
         },
         {
-          "request": "GET https://mint.example/w/cb?k1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&p1=cp1dy9vxwyjce922wr5kqrx4vfn9u80gh9hcrsp06hqs2y3daf24x0sxpcl6z",
+          "request": "POST https://mint.example/w/cb",
+          "body": "k1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&k1=cw1qqqqqq8lllll7qpr4qsxxrwd99nvgvmxjyf9gj9mkfd5laqj5jw8xtdjez4urwzcr0t3phv8qqsuq5yjnd6vrgzf2jmckjmqxh5h5hs83fdq728vjm2500lwnt8gqwkqqqsqqqgzqvzq2ps8pqys5zcvp58q7yq3zgf3g9gkzuvpjxsmrsw3u8c6x6a4c&p=cp1dy9vxwyjce922wr5kqrx4vfn9u80gh9hcrsp06hqs2y3daf24x0sxpcl6z",
           "response": {
-            "status": "OK",
-            "c": "cs100u1ldlaj5t66rvrd4y2m799xusp89yw4n6g54wyj7l2czv8tjtc46w84jk252fl2h7wtgzxs5ud37wkmc8f9lzd0crluktf8wp9j7l7klspddyayqqr63f6k"
+            "status": "ERROR",
+            "reason": "<reason>"
           }
         },
         {
-          "request": "GET https://mint.example/w/cb?k1=ck1dy9vxwyjce922wr5kqrx4vfn9u80gh9hcrsp06hqs2y3daf24x0lcdy378rtefeae4mt8r7xk75z4mc0r7n8yykwkltlvndug8ytlem7pkmqwa3yhughhtdktmlqg30rs2kf7nx4stm6tnpkd3awk3vq6smm20wz&amount=4000000&p1=cp1tnjczm80mm4kmwjkhfdn9m2wevx828wqz87zv2zqzswayhmnczzqqw55gm&p2=cp1qzzqnrusuc52fxrepgd2kjqadsdj56lf4jfwuppsn93rvprrqvhqplgfz3",
+          "request": "POST https://mint.example/w/cb",
+          "body": "k1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&p=cp1dy9vxwyjce922wr5kqrx4vfn9u80gh9hcrsp06hqs2y3daf24x0sxpcl6z",
           "response": {
             "status": "OK",
-            "c": "cs40u1qj42vlx485a9mrtafpf2e4fzc5ny4ng806vmqnv0sj8yktukp3shcyqw79u77ezj0wv4z0xp6u95586t7y04hvaul0awmtn6c2kk6fgpddyayqquyq8ev",
-            "c2": "cs59990n14dhjhl4tz9yeg6qlqustzzvulg25hwnz7q82525kzwf55q8wjr295enchcty379jf3t8mxnxs4rsct9rzhn2q5ytc3khmrvgtvtmkdgpddyayqq0a0cnw"
+            "c": [
+              "cs100u1ldlaj5t66rvrd4y2m799xusp89yw4n6g54wyj7l2czv8tjtc46w84jk252fl2h7wtgzxs5ud37wkmc8f9lzd0crluktf8wp9j7l7klspddyayqqr63f6k"
+            ]
           }
         },
         {
-          "request": "GET https://mint.example/w/cb?k1=ck1tnjczm80mm4kmwjkhfdn9m2wevx828wqz87zv2zqzswayhmnczzz5r6guhdk9722shf42f44vjuzlvlxrt4eurjrl5gx7n25gwq06kv8aqknwxpakzrlll274aahsxqv7q3qx047tlvu2pvk5ltpl5js5gqaqxph&k1=ck1qzzqnrusuc52fxrepgd2kjqadsdj56lf4jfwuppsn93rvprrqvhd097j8nnj0unw6dczh9zmtf8xk94cmusz3muqndvg973y4tlvalqmjay290hegkmrutgrzewqylxrhx05xjptguq8wtjwc2yxpd63d5480eel&p1=cp1rj8xfzye0uaeg2c67vh9mzeus93ey4ujgk4qtdryh2pkw7w3z59shmg4ny",
+          "request": "POST https://mint.example/w/cb",
+          "body": "k1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&p=cp1dy9vxwyjce922wr5kqrx4vfn9u80gh9hcrsp06hqs2y3daf24x0sxpcl6z",
           "response": {
             "status": "OK",
-            "c": "cs100u1eccz60ln0cmxphq7p7jzu7cj9enrxn6qalsustatrggja3w82ws8ehjnkr2y69tcn23evcn93pcsrpq03tht89ej9n8chqk6k4r0qnqpddyayqq79adug"
+            "c": [
+              "cs100u1ldlaj5t66rvrd4y2m799xusp89yw4n6g54wyj7l2czv8tjtc46w84jk252fl2h7wtgzxs5ud37wkmc8f9lzd0crluktf8wp9j7l7klspddyayqqr63f6k"
+            ]
+          }
+        },
+        {
+          "request": "POST https://mint.example/w/cb",
+          "body": "k1=ck1dy9vxwyjce922wr5kqrx4vfn9u80gh9hcrsp06hqs2y3daf24x0lcdy378rtefeae4mt8r7xk75z4mc0r7n8yykwkltlvndug8ytlem7pkmqwa3yhughhtdktmlqg30rs2kf7nx4stm6tnpkd3awk3vq6smm20wz&p=cp1tnjczm80mm4kmwjkhfdn9m2wevx828wqz87zv2zqzswayhmnczzqqw55gm&amount=4000000&p=cp1qzzqnrusuc52fxrepgd2kjqadsdj56lf4jfwuppsn93rvprrqvhqplgfz3&amount=6000000",
+          "response": {
+            "status": "ERROR",
+            "reason": "<reason>"
+          }
+        },
+        {
+          "request": "POST https://mint.example/w/cb",
+          "body": "k1=ck1dy9vxwyjce922wr5kqrx4vfn9u80gh9hcrsp06hqs2y3daf24x0lcdy378rtefeae4mt8r7xk75z4mc0r7n8yykwkltlvndug8ytlem7pkmqwa3yhughhtdktmlqg30rs2kf7nx4stm6tnpkd3awk3vq6smm20wz&p=cp1tnjczm80mm4kmwjkhfdn9m2wevx828wqz87zv2zqzswayhmnczzqqw55gm&amount=4000000&p=cp1qzzqnrusuc52fxrepgd2kjqadsdj56lf4jfwuppsn93rvprrqvhqplgfz3",
+          "response": {
+            "status": "OK",
+            "c": [
+              "cs40u1qj42vlx485a9mrtafpf2e4fzc5ny4ng806vmqnv0sj8yktukp3shcyqw79u77ezj0wv4z0xp6u95586t7y04hvaul0awmtn6c2kk6fgpddyayqquyq8ev",
+              "cs60u163uley27faz0pv9knfjhxfjt9znxus0kqhksc9tu2hq7fmsjr9jra0gel3wyu2dj8pv5eszssk4l27dtuv7uf8u9nellyelkg89ggkgqddyayqqw0vgef"
+            ]
+          }
+        },
+        {
+          "request": "POST https://mint.example/w/cb",
+          "body": "k1=ck1tnjczm80mm4kmwjkhfdn9m2wevx828wqz87zv2zqzswayhmnczzz5r6guhdk9722shf42f44vjuzlvlxrt4eurjrl5gx7n25gwq06kv8aqknwxpakzrlll274aahsxqv7q3qx047tlvu2pvk5ltpl5js5gqaqxph&k1=ck1qzzqnrusuc52fxrepgd2kjqadsdj56lf4jfwuppsn93rvprrqvhd097j8nnj0unw6dczh9zmtf8xk94cmusz3muqndvg973y4tlvalqmjay290hegkmrutgrzewqylxrhx05xjptguq8wtjwc2yxpd63d5480eel&p=cp1kfwzmrgjcrxp0zwewdq6cv092t9h290qmgmhv6y77rqtk908pnssluprh6&amount=3000000&p=cp190skny5cczefpnjhxpuydhpvnp5r58aencxyfvsrz9gldju8n68q0xg3cu&amount=2000000&p=cp14mf9pt6jmpkkupq89hhqyuffx3hqvzgqmdzajpl52lmwzd3q5r7shcefqw",
+          "response": {
+            "status": "OK",
+            "c": [
+              "cs30u1dcaxy6j53hle8ze3nnyt424lkev3a4dnz99yjhv2mfps6kakg9yh03z9san3rhlg4yk94u85svnw54e3khc8hjugjvstajjrnph0h8cqddyayqqkqq960",
+              "cs20u1smrmv8jvfw6ry6exscy8mx4lrkrlj4cyqmtcz0d8kgu7cmds5d98lq0xeeu8nuf0mrvynm2p9drdwlemendvzc8qwkt0xllaen8jjfsqddyayqqf73868",
+              "cs50u1sf6fu256nhmexgy6eh6q53d2sfk7445vt0unr6f8rnf9ayxwnlsjxd870ey6wrapf5w43an4urm4uy0pj7534el4qm9vxu8n9djkj0sqddyayqqa596jq"
+            ]
+          }
+        },
+        {
+          "request": "POST https://mint.example/w/cb",
+          "body": "k1=ck1tnjczm80mm4kmwjkhfdn9m2wevx828wqz87zv2zqzswayhmnczzz5r6guhdk9722shf42f44vjuzlvlxrt4eurjrl5gx7n25gwq06kv8aqknwxpakzrlll274aahsxqv7q3qx047tlvu2pvk5ltpl5js5gqaqxph&k1=ck1qzzqnrusuc52fxrepgd2kjqadsdj56lf4jfwuppsn93rvprrqvhd097j8nnj0unw6dczh9zmtf8xk94cmusz3muqndvg973y4tlvalqmjay290hegkmrutgrzewqylxrhx05xjptguq8wtjwc2yxpd63d5480eel&p=cp190skny5cczefpnjhxpuydhpvnp5r58aencxyfvsrz9gldju8n68q0xg3cu&amount=2000000&p=cp1kfwzmrgjcrxp0zwewdq6cv092t9h290qmgmhv6y77rqtk908pnssluprh6&amount=3000000&p=cp14mf9pt6jmpkkupq89hhqyuffx3hqvzgqmdzajpl52lmwzd3q5r7shcefqw",
+          "response": {
+            "status": "ERROR",
+            "reason": "already in use"
+          }
+        },
+        {
+          "request": "POST https://mint.example/w/cb",
+          "body": "k1=ck1kfwzmrgjcrxp0zwewdq6cv092t9h290qmgmhv6y77rqtk908pnsmngy35ykt56v7wju2f78k4l624q7z43394pa2erefchnc2e3stwas8fdzg5k3t97vreutupd72uz4h2dw7y00mng5773s45kuhztvtgq63ets&k1=ck190skny5cczefpnjhxpuydhpvnp5r58aencxyfvsrz9gldju8n68r2p0fsf7s0gwq622cjmt5yw53p2lt29mm9q8hz2egye3xsmp9tqkltwlyspexqckc4274yymj3y9jc5aq47lf92z66xa24mxh3x2maya0hyvu&k1=ck14mf9pt6jmpkkupq89hhqyuffx3hqvzgqmdzajpl52lmwzd3q5r738hfg8vjxa5mtprmdf5xeca609tqvg9m8rxpqduq9hkfd7ugxzsg3766ppsxyvf5prxkl204df93yvftgrwtml0qykyhe00lj3ddnf5qfm9pa&p=cp15ls06lkj3nlv2yj739egxlsyen2mm488ldz05vnjxx47mv55nyxq8lk9vz&amount=6000000&p=cp1zdg435g7j8ut79wt2m635qmfg5x25m40v0ggmyhqglwlljnwpzrqggeqrf",
+          "response": {
+            "status": "OK",
+            "c": [
+              "cs60u1mqlp7dk4vszmp02057vewn0gkp4zre38864w3jd3yt4pms9meuhq58qhmnhwvvkr2fkmlsp9flutq8ezvnh03ymv4ngfskk3cp2px8spddyayqq74wppq",
+              "cs40u1uxquh6zsttcktm6kc0ww6ktzx9v6xxeax5hyv0csslwkpf5tjgg8nme7982l6lw26zugzzgcvsczrnp5cmrvnnggzur7le3xz633cnqpddyayqqhhvruk"
+            ]
+          }
+        },
+        {
+          "request": "POST https://mint.example/w/cb",
+          "body": "k1=ck15ls06lkj3nlv2yj739egxlsyen2mm488ldz05vnjxx47mv55nyxvsnv0hr6wkpsv5jw7237cml5wpl4se406vg5vuzqn0sf7mtg9h4cgv3lmdeknkpd2lpta0phznnzdwx0pgy0hvmkwvl8ehtmhxqw99csxgy0a&k1=ck1zdg435g7j8ut79wt2m635qmfg5x25m40v0ggmyhqglwlljnwpzrgfgu9ysadra7fl958vk7037xuxtmxywumlkpuapn7kf8d22tt5tmy80sy4f5el90kq84thpgkqapmnaawt245peuf44qshhhy4an4xqh768av&p=cp1rj8xfzye0uaeg2c67vh9mzeus93ey4ujgk4qtdryh2pkw7w3z59shmg4ny",
+          "response": {
+            "status": "OK",
+            "c": [
+              "cs100u1eccz60ln0cmxphq7p7jzu7cj9enrxn6qalsustatrggja3w82ws8ehjnkr2y69tcn23evcn93pcsrpq03tht89ej9n8chqk6k4r0qnqpddyayqq79adug"
+            ]
+          }
+        },
+        {
+          "request": "POST https://mint.example/w/cb",
+          "body": "k1=ck1rj8xfzye0uaeg2c67vh9mzeus93ey4ujgk4qtdryh2pkw7w3z59jetzmzm4469nhghpz8r8ky8grfwmatlp3fja4nmljn3y6l6h5fl3czn0tfz35mlzxy8hu7wcm9r7vcvjrkrwlr4sz8lfyzyndswwmsq0w6z77&pr=<pr>",
+          "response": {
+            "status": "ERROR",
+            "reason": "<reason>"
           }
         },
         {
@@ -298,11 +578,18 @@
             "minWithdrawable": 0,
             "maxWithdrawable": 0,
             "payLink": "https://mint.example/.well-known/lnurlp/mint",
-            "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d"
+            "lnurlcash": {
+              "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d",
+              "fees": {
+                "base_msat": 1000,
+                "ppm": 0
+              }
+            }
           }
         },
         {
-          "request": "GET https://mint.example/w/cb?k1=ck1rj8xfzye0uaeg2c67vh9mzeus93ey4ujgk4qtdryh2pkw7w3z59jetzmzm4469nhghpz8r8ky8grfwmatlp3fja4nmljn3y6l6h5fl3czn0tfz35mlzxy8hu7wcm9r7vcvjrkrwlr4sz8lfyzyndswwmsq0w6z77&p1=cp13nscqrztv4pwlf6gjewfzzpsz9sm8jx4cjenn3mtz4wdhudzc9qq88m6c9",
+          "request": "POST https://mint.example/w/cb",
+          "body": "k1=ck1rj8xfzye0uaeg2c67vh9mzeus93ey4ujgk4qtdryh2pkw7w3z59jetzmzm4469nhghpz8r8ky8grfwmatlp3fja4nmljn3y6l6h5fl3czn0tfz35mlzxy8hu7wcm9r7vcvjrkrwlr4sz8lfyzyndswwmsq0w6z77&p=cp13nscqrztv4pwlf6gjewfzzpsz9sm8jx4cjenn3mtz4wdhudzc9qq88m6c9",
           "response": {
             "status": "ERROR",
             "reason": "pending"
@@ -318,10 +605,46 @@
           }
         },
         {
-          "event": "the payment settles"
+          "event": "the payment fails"
         },
         {
           "request": "GET <verify>",
+          "response": {
+            "status": "ERROR",
+            "reason": "<reason>"
+          }
+        },
+        {
+          "request": "GET https://mint.example/w?p=cp1rj8xfzye0uaeg2c67vh9mzeus93ey4ujgk4qtdryh2pkw7w3z59shmg4ny",
+          "response": {
+            "tag": "withdrawRequest",
+            "callback": "https://mint.example/w/cb",
+            "defaultDescription": "",
+            "minWithdrawable": 10000000,
+            "maxWithdrawable": 10000000,
+            "payLink": "https://mint.example/.well-known/lnurlp/mint",
+            "lnurlcash": {
+              "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d",
+              "fees": {
+                "base_msat": 1000,
+                "ppm": 0
+              },
+              "c": "cs100u1eccz60ln0cmxphq7p7jzu7cj9enrxn6qalsustatrggja3w82ws8ehjnkr2y69tcn23evcn93pcsrpq03tht89ej9n8chqk6k4r0qnqpddyayqq79adug"
+            }
+          }
+        },
+        {
+          "request": "GET https://mint.example/w/cb?k1=ck1rj8xfzye0uaeg2c67vh9mzeus93ey4ujgk4qtdryh2pkw7w3z59jetzmzm4469nhghpz8r8ky8grfwmatlp3fja4nmljn3y6l6h5fl3czn0tfz35mlzxy8hu7wcm9r7vcvjrkrwlr4sz8lfyzyndswwmsq0w6z77&pr=<pr>",
+          "response": {
+            "status": "OK",
+            "verify": "<verify 2>"
+          }
+        },
+        {
+          "event": "the payment settles"
+        },
+        {
+          "request": "GET <verify 2>",
           "response": {
             "status": "OK",
             "settled": true,
@@ -333,7 +656,7 @@
           "request": "GET https://mint.example/w/cb?k1=ck1rj8xfzye0uaeg2c67vh9mzeus93ey4ujgk4qtdryh2pkw7w3z59jetzmzm4469nhghpz8r8ky8grfwmatlp3fja4nmljn3y6l6h5fl3czn0tfz35mlzxy8hu7wcm9r7vcvjrkrwlr4sz8lfyzyndswwmsq0w6z77&pr=<pr>",
           "response": {
             "status": "OK",
-            "verify": "<verify>"
+            "verify": "<verify 2>"
           }
         },
         {
@@ -346,11 +669,18 @@
             "minWithdrawable": 0,
             "maxWithdrawable": 0,
             "payLink": "https://mint.example/.well-known/lnurlp/mint",
-            "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d"
+            "lnurlcash": {
+              "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d",
+              "fees": {
+                "base_msat": 1000,
+                "ppm": 0
+              }
+            }
           }
         },
         {
-          "request": "GET https://mint.example/w/cb?k1=ck1rj8xfzye0uaeg2c67vh9mzeus93ey4ujgk4qtdryh2pkw7w3z59jetzmzm4469nhghpz8r8ky8grfwmatlp3fja4nmljn3y6l6h5fl3czn0tfz35mlzxy8hu7wcm9r7vcvjrkrwlr4sz8lfyzyndswwmsq0w6z77&p1=cp13nscqrztv4pwlf6gjewfzzpsz9sm8jx4cjenn3mtz4wdhudzc9qq88m6c9",
+          "request": "POST https://mint.example/w/cb",
+          "body": "k1=ck1rj8xfzye0uaeg2c67vh9mzeus93ey4ujgk4qtdryh2pkw7w3z59jetzmzm4469nhghpz8r8ky8grfwmatlp3fja4nmljn3y6l6h5fl3czn0tfz35mlzxy8hu7wcm9r7vcvjrkrwlr4sz8lfyzyndswwmsq0w6z77&p=cp13nscqrztv4pwlf6gjewfzzpsz9sm8jx4cjenn3mtz4wdhudzc9qq88m6c9",
           "response": {
             "status": "ERROR",
             "reason": "already in use"
@@ -360,7 +690,7 @@
     }
   },
   "lud26": {
-    "description": "LUD-26's own test vectors (lnurl/luds fd80cdd, 26-vectors.json), rebuilt from the primitives in the same shape. S = m/139'/d1/d2/d3/d4; wallet notes S/a'/0/i, change S/a'/1/i, share n S/a'/2/n' exported as cx1 = bech32m(chaincode || P compressed), its notes S/a'/2/n'/i. Q = x(pk). Each chain and share carries its BIP-386 descriptor.",
+    "description": "LUD-26's own test vectors (lnurl/luds 67fbf61, 26-vectors.json), rebuilt from the primitives in the same shape. S = m/139'/d1/d2/d3/d4; wallet notes S/a'/0/i, change S/a'/1/i, share n S/a'/2/n' exported as cx1 = bech32m(chaincode || P compressed), its notes S/a'/2/n'/i. Q = x(pk). Each chain and share carries its BIP-386 descriptor.",
     "derivation": [
       {
         "seed": "000102030405060708090a0b0c0d0e0f",
@@ -388,28 +718,12 @@
                   "cp1": "cp180k27y277evj8xahl08hsrp7vm3ut23d5k899nxf5lqu5nlmdveq6saf3d"
                 },
                 {
-                  "i": 1,
-                  "path": "m/139'/2728808236/3900943163/3604736224/1452184550/0'/0/1",
-                  "sk": "38d1f6e40e734c3b5ee378848d2542b2cae8ab0798fe5fc534a899bba63e3f9d",
-                  "pk": "0322072b95c07b87e2d88aa6cc8c7ca01a173063b7e63a5a803e275ff71f9371da",
-                  "Q": "22072b95c07b87e2d88aa6cc8c7ca01a173063b7e63a5a803e275ff71f9371da",
-                  "cp1": "cp1ygrjh9wq0wr79ky25mxgcl9qrgtnqcahuca94qp7ya0lw8unw8dquznaxm"
-                },
-                {
                   "i": 2,
                   "path": "m/139'/2728808236/3900943163/3604736224/1452184550/0'/0/2",
                   "sk": "72cacd0042542e73c8492768ef9457458599c160c8cf70c2fad249bc82f89885",
                   "pk": "027f7c626d8e2ad67ee157aac1e6fcf62191ac36a9340642cfae9e85a6a8ff4156",
                   "Q": "7f7c626d8e2ad67ee157aac1e6fcf62191ac36a9340642cfae9e85a6a8ff4156",
                   "cp1": "cp10a7xymvw9tt8ac2h4tq7dl8kyxg6cd4fxsry9nawn6z6d28lg9tqrurdac"
-                },
-                {
-                  "i": 5,
-                  "path": "m/139'/2728808236/3900943163/3604736224/1452184550/0'/0/5",
-                  "sk": "60ce4d7a4eb8caa8a8620471588960b6c6161a9869bb4014a60f524ea004efb8",
-                  "pk": "039e7cfc972990c38720a01bd6c0137d5638cf15af12df59074474f89bb5085b34",
-                  "Q": "9e7cfc972990c38720a01bd6c0137d5638cf15af12df59074474f89bb5085b34",
-                  "cp1": "cp1ne70e9efjrpcwg9qr0tvqyma2cuv79d0zt04jp6ywnufhdggtv6qx5s85h"
                 }
               ]
             },
@@ -424,14 +738,6 @@
                   "pk": "027bf2904a94871bbf1c6fd125e56ae56614d4b5ab412682caa1207f74e8beac71",
                   "Q": "7bf2904a94871bbf1c6fd125e56ae56614d4b5ab412682caa1207f74e8beac71",
                   "cp1": "cp100efqj55sudm78r06yj726h9vc2dfddtgyng9j4pyplhf69743cs0t7jek"
-                },
-                {
-                  "i": 1,
-                  "path": "m/139'/2728808236/3900943163/3604736224/1452184550/0'/1/1",
-                  "sk": "8491ec28563137017c43a76fb4dabb116dd542dee3c0acca3489b351892346f4",
-                  "pk": "02262607d38548053436577623e6decf10e2a1baa7e49365ed3cf9bd91ac1cd2c4",
-                  "Q": "262607d38548053436577623e6decf10e2a1baa7e49365ed3cf9bd91ac1cd2c4",
-                  "cp1": "cp1ycnq05u9fqzngdjhwc37dhk0zr32rw48ujfktmfulx7ertqu6tzqpfmacr"
                 }
               ]
             },
@@ -460,14 +766,6 @@
                     "pk": "02d088174773908433d2db732e1a60e456d4aa2c8533b131f0784192905b3adab2",
                     "Q": "d088174773908433d2db732e1a60e456d4aa2c8533b131f0784192905b3adab2",
                     "cp1": "cp16zypw3mnjzzr85kmwvhp5c8y2m225ty9xwcnrurcgxffqke6m2eq9lngdy"
-                  },
-                  {
-                    "i": 2,
-                    "path": "m/139'/2728808236/3900943163/3604736224/1452184550/0'/2/0'/2",
-                    "sk": "80e246fa89d82c518bbb01ffc65eaec435e1e2e754128290bb7e193cf591dcd1",
-                    "pk": "02e3c2f89e017002daef79cda882d3674baff54681756ff532f16d0c4db0e957b1",
-                    "Q": "e3c2f89e017002daef79cda882d3674baff54681756ff532f16d0c4db0e957b1",
-                    "cp1": "cp1u0p038spwqpd4mmeek5g95m8fwhl235pw4hl2vh3d5xymv8f27cs27w2gh"
                   }
                 ]
               },
@@ -578,14 +876,6 @@
                   "pk": "02f94b7c3a63034371f16cf6de1713a4d2799d8d863f05b347ea8a8917d3d72aef",
                   "Q": "f94b7c3a63034371f16cf6de1713a4d2799d8d863f05b347ea8a8917d3d72aef",
                   "cp1": "cp1l99hcwnrqdphrutv7m0pwyay6fuemrvx8uzmx3l232y3057h9thsr4rzlv"
-                },
-                {
-                  "i": 2,
-                  "path": "m/139'/2886871684/4226627351/2748717696/1002847463/0'/0/2",
-                  "sk": "f34603777243398f65e163a1c2d405bc7498768acb6f8d6a3b9291e0dac157d6",
-                  "pk": "039b7c37d24baaff90651d5cedb4876cbd73084d7c66421580d25f2f242b229903",
-                  "Q": "9b7c37d24baaff90651d5cedb4876cbd73084d7c66421580d25f2f242b229903",
-                  "cp1": "cp1nd7r05jt4tleqegatnkmfpmvh4essntuvepptqxjtuhjg2eznyps8shj0z"
                 }
               ]
             },
@@ -686,33 +976,258 @@
       "ck1": "ck180k27y277evj8xahl08hsrp7vm3ut23d5k899nxf5lqu5nlmdvevm3wl6l3t0f9peyuqkf942h0z40h72d7nj492pdg6a08d6fe0gv8ahjaw8ly05khj3k5phjgl3fzf3pq2dch6qvf9f9h990auf3wesulmkpgq"
     },
     "registration": {
-      "description": "Proofs for username alice at derivation[1]'s domain: register account 0 share 0's cx1, update to share 1's cx1 (sig by the key on file, newsig by the new cx1's key over the register message), then unregister with share 1's key.",
+      "description": "Proofs for username alice at derivation[1]'s domain, in order: register against account 0 share 0's cx1, update to share 1's cx1 (sig by the key on file, newsig by the new cx1's key over the register message), then unregister with share 1's key, now on file. Each digest is BIP-340's tagged_hash(tag, message), signed BIP-340 with an all-zero aux_rand by the share's own key p and verified against x(P) of the signing share's cx1. The two refused registers are unrelated to those and to each other: both are sent to derivation[0]'s domain, each against a cx1 registered nowhere, account 0's share 0 and share 1 (error true: any reason). refused_username names eve+label with a proof that verifies: the SERVICE refuses it, without stripping the +label, since a username is a-z0-9-_. only. refused_sig names eve with a sig by the cx1's own key over signed_message, the register message for derivation[1]'s domain: it does not verify against message, the one this SERVICE builds from its own domain.",
       "username": "alice",
       "domain": "cash.example.com",
       "cx1": "cx18aghckkhav720au2580rzzp22htwhk93lk2nasejseld6xnlswfs87hlh8emj9p4mg3mkrqyqhlufhj2lk0pjnfufwd89xz3cz9lt0csjgye9y",
       "new_cx1": "cx17m2q3d66ulmu5fctjcmj9ujrewzycvxje867mp3ljvdtm9ayy6lqy7wrfw8aelrlw3xl2z9s4neaazmwp676fsrt38j2h6pk0gekennv3tgm8h",
       "register": {
-        "message": "LNURLcash:register:cash.example.com:alice:cx18aghckkhav720au2580rzzp22htwhk93lk2nasejseld6xnlswfs87hlh8emj9p4mg3mkrqyqhlufhj2lk0pjnfufwd89xz3cz9lt0csjgye9y",
-        "digest": "15b7b98524ac877ba3497a7c32c17ba5a53ee61026f17f657b3f6b3330e23380",
-        "sig": "3bd061a68b6bb2bed653bacb6bc66d78a3b9451889af6daf964be6848874f3b7b7fade07399ad818f6b5869585b9148620479b192d7f6b3c111d2d69a1ac7562"
+        "tag": "LNURLcash/register",
+        "message": "cash.example.com:alice:cx18aghckkhav720au2580rzzp22htwhk93lk2nasejseld6xnlswfs87hlh8emj9p4mg3mkrqyqhlufhj2lk0pjnfufwd89xz3cz9lt0csjgye9y",
+        "digest": "2c91e2c51a02ae767e2b5b850054d01f646fb16f7f8f8d9bbd9610aab7525ac2",
+        "sig": "b0c69254cc572c06258070197da2116a1bf6819e54291c9665d70363186fa520456e9f1e87cbc7fec20643eda201f833edefe35354c0dcf6dba1b614fa3d53f8"
       },
       "update": {
         "sig": {
-          "message": "LNURLcash:update:cash.example.com:alice:cx17m2q3d66ulmu5fctjcmj9ujrewzycvxje867mp3ljvdtm9ayy6lqy7wrfw8aelrlw3xl2z9s4neaazmwp676fsrt38j2h6pk0gekennv3tgm8h",
-          "digest": "dcfde04912ad46c3a73e3b65b6f0c2c6833241029c42f715c34ab5eb5b8d662c",
-          "sig": "76fe3e93bae7e28290613fe1c068527850fedf0e482917e87e12f84035fe3b5aacbeee3d34b79306c2c7bdb7899da3c472b6fe9050d204b46433b17325aa062f"
+          "tag": "LNURLcash/update",
+          "message": "cash.example.com:alice:cx17m2q3d66ulmu5fctjcmj9ujrewzycvxje867mp3ljvdtm9ayy6lqy7wrfw8aelrlw3xl2z9s4neaazmwp676fsrt38j2h6pk0gekennv3tgm8h",
+          "digest": "ed853898bb6f1338d880ef67efac347b307299009822b5fc9da11b2b8f56f76e",
+          "sig": "7e29a2399100558fdcb370c8ccd9cb0a39bf090d3fcb8b0f4e8b59f7a7d3ac069dadee508c6e04fe4b29dc07527fd18cfadf94588739f1014c73a59fb194a13f"
         },
         "newsig": {
-          "message": "LNURLcash:register:cash.example.com:alice:cx17m2q3d66ulmu5fctjcmj9ujrewzycvxje867mp3ljvdtm9ayy6lqy7wrfw8aelrlw3xl2z9s4neaazmwp676fsrt38j2h6pk0gekennv3tgm8h",
-          "digest": "7ab2b13cf3ef6b6613b6068e83d3dc742431f7817c9efafa205ce70ebecc2e7f",
-          "sig": "55e7c116a6bb1ab6c7049698ea9dd261242436b4617215a203ed539bcbdb4140a5881a819773b226dc24f30c689a3c4b491689563b11c2f3cc2ca37bbd5e0d32"
+          "tag": "LNURLcash/register",
+          "message": "cash.example.com:alice:cx17m2q3d66ulmu5fctjcmj9ujrewzycvxje867mp3ljvdtm9ayy6lqy7wrfw8aelrlw3xl2z9s4neaazmwp676fsrt38j2h6pk0gekennv3tgm8h",
+          "digest": "8a2976518753d2e9b66443cb049f780cbde32a9f65dcd391e016caa8701b2112",
+          "sig": "d6f87ce2969d0b5f1948fa28f1314e72b453d3c21b9a2c3e6c25dfa8ef05c0058288c5f7c106d6665819ffec76a06cb0434446c79fff8b9bb4fa6a69cc3b26e8"
         }
       },
       "unregister": {
-        "message": "LNURLcash:unregister:cash.example.com:alice",
-        "digest": "dc12e80f7d0486fab791c743688e54bcc759111722d80dfa5fa70586a7d9d9d9",
-        "sig": "99211b14bc49b0c188f5be8743db4a7885de83755fa88804ff39c9ffeabe48a6ce61b677d6c7faa9794e90302f888afd2c74dbc33d08e41c905d4276b4e4f831"
+        "tag": "LNURLcash/unregister",
+        "message": "cash.example.com:alice",
+        "digest": "e53f6331d1214a0192db3eb5b57cf3b4adc3802d40841719926498ff15d66486",
+        "sig": "dab3f03f4558881869e4026e12882b90baebb4070567730fc2b40cdd7418b0c4d94cf55f0a142c95ca70b5c37b8968cfb1862ce2e5b98aa072c7d1dcc771c791"
+      },
+      "refused_username": {
+        "tag": "LNURLcash/register",
+        "username": "eve+label",
+        "domain": "mint.example",
+        "cx1": "cx1w7dtlat4n5zkk3m4ms8wfgmn3j6dymx0rz653v0dqvtm4k0xr5dsxhss8rzzk93hlw85v4j0ahguwchu3zm70nr4g6hxd50m4dlyftle95ayjt",
+        "message": "mint.example:eve+label:cx1w7dtlat4n5zkk3m4ms8wfgmn3j6dymx0rz653v0dqvtm4k0xr5dsxhss8rzzk93hlw85v4j0ahguwchu3zm70nr4g6hxd50m4dlyftle95ayjt",
+        "digest": "566617620f0021fb12537ece0a352f878bcf117618e17da4527c6b333eeecc5a",
+        "sig": "0dc71823f3ce2b0858b7d0bb4f0b6424f07779b903aaad0fc502f34d8fba2aa82e571e634b899d552cf804c1e37f07afab287868246173f5958ad0936b06a853",
+        "error": true
+      },
+      "refused_sig": {
+        "tag": "LNURLcash/register",
+        "username": "eve",
+        "domain": "mint.example",
+        "cx1": "cx1fegssmsj89xv8p5j5ex72let40hsrjkevyedeqjkpa60zsyre7pqywdnna7l0es342kp82vljmggcqkpfvn7haj8g8vghh0c6xxm0aa55y0rvh",
+        "message": "mint.example:eve:cx1fegssmsj89xv8p5j5ex72let40hsrjkevyedeqjkpa60zsyre7pqywdnna7l0es342kp82vljmggcqkpfvn7haj8g8vghh0c6xxm0aa55y0rvh",
+        "digest": "ecfe35e8a8ff684566dd7ee0f7dbe53ccbd0613c7b2ff4b2f49daca899656fa9",
+        "signed_message": "cash.example.com:eve:cx1fegssmsj89xv8p5j5ex72let40hsrjkevyedeqjkpa60zsyre7pqywdnna7l0es342kp82vljmggcqkpfvn7haj8g8vghh0c6xxm0aa55y0rvh",
+        "signed_digest": "5ec13dc863b58c83a435a30cf5ed153a7f55b0e3a485b9e6a9b009c2a4a821d0",
+        "sig": "3ab691eb63e8fd13b3806d283a0844f05c7b716b6dc7e3b4946eb361fb9483f065aea157241741f1b3d2847fa55eeba9919ce88684bd6b2f607d019cd09944e7",
+        "error": true
       }
+    },
+    "transcripts": {
+      "description": "In order, at a SERVICE on cash.example.com with the LUD-25 certificates key and fees {\"base_msat\": 1000, \"ppm\": 0} and an address fee of 21000 msat, where LUD-25's bearer note holds 5000000 msat: alice registers derivation[1]'s account 0 share 0 with registration's proofs, receives a payment and an internal transfer at share notes 0 and 1, moves to share 1, where a mint comment naming the share's next key is refused, and unregisters. Certificates are at t = 1800000000; <fee pr> is the address-fee invoice and <pay pr> the invoice for a payment to alice; a POST, PUT or DELETE step lists its form-encoded body; an event step marks something that happens outside the requests.",
+      "steps": [
+        {
+          "request": "GET https://cash.example.com/.well-known/lnurlp/mint",
+          "response": {
+            "tag": "payRequest",
+            "callback": "https://cash.example.com/lnurlp/mint/cb",
+            "minSendable": 2000,
+            "maxSendable": 100000000000,
+            "metadata": "[[\"text/plain\",\"Mint a note at cash.example.com\"]]",
+            "commentAllowed": 64,
+            "lnurlcash": {
+              "withdrawLink": "https://cash.example.com/w",
+              "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d",
+              "fees": {
+                "base_msat": 1000,
+                "ppm": 0
+              }
+            }
+          }
+        },
+        {
+          "request": "GET https://cash.example.com/.well-known/lnurlp/mint?cx1=cx18aghckkhav720au2580rzzp22htwhk93lk2nasejseld6xnlswfs87hlh8emj9p4mg3mkrqyqhlufhj2lk0pjnfufwd89xz3cz9lt0csjgye9y",
+          "response": {
+            "status": "ERROR",
+            "reason": "unknown cx1"
+          }
+        },
+        {
+          "request": "POST https://cash.example.com/.well-known/lnurlp/alice",
+          "body": "cx1=cx18aghckkhav720au2580rzzp22htwhk93lk2nasejseld6xnlswfs87hlh8emj9p4mg3mkrqyqhlufhj2lk0pjnfufwd89xz3cz9lt0csjgye9y&sig=b0c69254cc572c06258070197da2116a1bf6819e54291c9665d70363186fa520456e9f1e87cbc7fec20643eda201f833edefe35354c0dcf6dba1b614fa3d53f8",
+          "response": {
+            "status": "OK",
+            "pr": "<fee pr>"
+          }
+        },
+        {
+          "request": "GET https://cash.example.com/.well-known/lnurlp/alice",
+          "response": {
+            "status": "ERROR",
+            "reason": "unknown user"
+          }
+        },
+        {
+          "request": "POST https://cash.example.com/.well-known/lnurlp/alice",
+          "body": "cx1=cx18aghckkhav720au2580rzzp22htwhk93lk2nasejseld6xnlswfs87hlh8emj9p4mg3mkrqyqhlufhj2lk0pjnfufwd89xz3cz9lt0csjgye9y&sig=b0c69254cc572c06258070197da2116a1bf6819e54291c9665d70363186fa520456e9f1e87cbc7fec20643eda201f833edefe35354c0dcf6dba1b614fa3d53f8",
+          "response": {
+            "status": "OK",
+            "pr": "<fee pr>"
+          }
+        },
+        {
+          "request": "GET https://cash.example.com/.well-known/lnurlp/mint?cx1=cx18aghckkhav720au2580rzzp22htwhk93lk2nasejseld6xnlswfs87hlh8emj9p4mg3mkrqyqhlufhj2lk0pjnfufwd89xz3cz9lt0csjgye9y",
+          "response": {
+            "status": "OK",
+            "username": "alice"
+          }
+        },
+        {
+          "request": "POST https://cash.example.com/.well-known/lnurlp/alice",
+          "body": "cx1=cx17m2q3d66ulmu5fctjcmj9ujrewzycvxje867mp3ljvdtm9ayy6lqy7wrfw8aelrlw3xl2z9s4neaazmwp676fsrt38j2h6pk0gekennv3tgm8h&sig=d6f87ce2969d0b5f1948fa28f1314e72b453d3c21b9a2c3e6c25dfa8ef05c0058288c5f7c106d6665819ffec76a06cb0434446c79fff8b9bb4fa6a69cc3b26e8",
+          "response": {
+            "status": "ERROR",
+            "reason": "already registered"
+          }
+        },
+        {
+          "event": "<fee pr> is paid"
+        },
+        {
+          "request": "GET https://cash.example.com/.well-known/lnurlp/alice",
+          "response": {
+            "tag": "payRequest",
+            "callback": "https://cash.example.com/lnurlp/alice/cb",
+            "minSendable": 2000,
+            "maxSendable": 100000000000,
+            "metadata": "[[\"text/plain\",\"Pay alice@cash.example.com\"],[\"text/identifier\",\"alice@cash.example.com\"]]",
+            "lnurlcash": {
+              "withdrawLink": "https://cash.example.com/w",
+              "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d",
+              "fees": {
+                "base_msat": 1000,
+                "ppm": 0
+              }
+            }
+          }
+        },
+        {
+          "request": "GET https://cash.example.com/lnurlp/alice/cb?amount=10001000",
+          "response": {
+            "pr": "<pay pr>",
+            "routes": [],
+            "lnurlcash": {
+              "credit": 10000000
+            }
+          }
+        },
+        {
+          "event": "<pay pr> is paid"
+        },
+        {
+          "request": "GET https://cash.example.com/w?p=cp1gwq6nrqye9rn5aj8lswklszmanqcwrx9qv7plc85zuct28jh9jyq3dqnl8",
+          "response": {
+            "tag": "withdrawRequest",
+            "callback": "https://cash.example.com/w/cb",
+            "defaultDescription": "",
+            "minWithdrawable": 10000000,
+            "maxWithdrawable": 10000000,
+            "payLink": "https://cash.example.com/.well-known/lnurlp/mint",
+            "lnurlcash": {
+              "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d",
+              "fees": {
+                "base_msat": 1000,
+                "ppm": 0
+              },
+              "c": "cs100u1z5k3pp8utwlmy2hqc2ugahe9uxgzupama6a08lwm3kxxegu5xxtn62edg7eujw9xs9p8ad6gpjvrw3lqp52whfhzgx6yr6emr0lyhtqqddyayqqjnrahg"
+            }
+          }
+        },
+        {
+          "request": "POST https://cash.example.com/lnurlp/alice/cb",
+          "body": "amount=5000000&k1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "response": {
+            "status": "OK"
+          }
+        },
+        {
+          "request": "GET https://cash.example.com/w?p=cp1t2guhusf87ujjh5mpqnvsqweqd7u64x8ur0hazmut46r40n6duzqvdtc2c",
+          "response": {
+            "tag": "withdrawRequest",
+            "callback": "https://cash.example.com/w/cb",
+            "defaultDescription": "",
+            "minWithdrawable": 5000000,
+            "maxWithdrawable": 5000000,
+            "payLink": "https://cash.example.com/.well-known/lnurlp/mint",
+            "lnurlcash": {
+              "mintPubkey": "035acdbd57663f858be6d61ec4bfcbc99492699010f1451e30a6550f26295e813d",
+              "fees": {
+                "base_msat": 1000,
+                "ppm": 0
+              },
+              "c": "cs50u1674xwqej2wu5r767n3cu3gklqvvyeyza34yfr0hkv3jgr6lvg3ck95mkw8xf4wqktpxwcmjfv5amcy0slvp5tt8uhzvgycmq8p0nspsqddyayqq6cv97j"
+            }
+          }
+        },
+        {
+          "request": "PUT https://cash.example.com/.well-known/lnurlp/alice",
+          "body": "cx1=cx17m2q3d66ulmu5fctjcmj9ujrewzycvxje867mp3ljvdtm9ayy6lqy7wrfw8aelrlw3xl2z9s4neaazmwp676fsrt38j2h6pk0gekennv3tgm8h&sig=7e29a2399100558fdcb370c8ccd9cb0a39bf090d3fcb8b0f4e8b59f7a7d3ac069dadee508c6e04fe4b29dc07527fd18cfadf94588739f1014c73a59fb194a13f&newsig=d6f87ce2969d0b5f1948fa28f1314e72b453d3c21b9a2c3e6c25dfa8ef05c0058288c5f7c106d6665819ffec76a06cb0434446c79fff8b9bb4fa6a69cc3b26e8",
+          "response": {
+            "status": "OK"
+          }
+        },
+        {
+          "request": "PUT https://cash.example.com/.well-known/lnurlp/alice",
+          "body": "cx1=cx17m2q3d66ulmu5fctjcmj9ujrewzycvxje867mp3ljvdtm9ayy6lqy7wrfw8aelrlw3xl2z9s4neaazmwp676fsrt38j2h6pk0gekennv3tgm8h&sig=7e29a2399100558fdcb370c8ccd9cb0a39bf090d3fcb8b0f4e8b59f7a7d3ac069dadee508c6e04fe4b29dc07527fd18cfadf94588739f1014c73a59fb194a13f&newsig=d6f87ce2969d0b5f1948fa28f1314e72b453d3c21b9a2c3e6c25dfa8ef05c0058288c5f7c106d6665819ffec76a06cb0434446c79fff8b9bb4fa6a69cc3b26e8",
+          "response": {
+            "status": "OK"
+          }
+        },
+        {
+          "request": "GET https://cash.example.com/lnurlp/mint/cb?amount=10001000&comment=cp1vjfn8g4lxfgfpcgf2w0g2ftug4a30llxtjhm09vwn8x0p9qgdxascpltff",
+          "response": {
+            "status": "ERROR",
+            "reason": "<reason>"
+          }
+        },
+        {
+          "request": "GET https://cash.example.com/.well-known/lnurlp/mint?cx1=cx18aghckkhav720au2580rzzp22htwhk93lk2nasejseld6xnlswfs87hlh8emj9p4mg3mkrqyqhlufhj2lk0pjnfufwd89xz3cz9lt0csjgye9y",
+          "response": {
+            "status": "ERROR",
+            "reason": "cx1 already used"
+          }
+        },
+        {
+          "request": "DELETE https://cash.example.com/.well-known/lnurlp/alice",
+          "body": "sig=dab3f03f4558881869e4026e12882b90baebb4070567730fc2b40cdd7418b0c4d94cf55f0a142c95ca70b5c37b8968cfb1862ce2e5b98aa072c7d1dcc771c791",
+          "response": {
+            "status": "OK"
+          }
+        },
+        {
+          "request": "DELETE https://cash.example.com/.well-known/lnurlp/alice",
+          "body": "sig=dab3f03f4558881869e4026e12882b90baebb4070567730fc2b40cdd7418b0c4d94cf55f0a142c95ca70b5c37b8968cfb1862ce2e5b98aa072c7d1dcc771c791",
+          "response": {
+            "status": "ERROR",
+            "reason": "unknown user"
+          }
+        },
+        {
+          "request": "POST https://cash.example.com/.well-known/lnurlp/alice",
+          "body": "cx1=cx18aghckkhav720au2580rzzp22htwhk93lk2nasejseld6xnlswfs87hlh8emj9p4mg3mkrqyqhlufhj2lk0pjnfufwd89xz3cz9lt0csjgye9y&sig=b0c69254cc572c06258070197da2116a1bf6819e54291c9665d70363186fa520456e9f1e87cbc7fec20643eda201f833edefe35354c0dcf6dba1b614fa3d53f8",
+          "response": {
+            "status": "ERROR",
+            "reason": "cx1 already used"
+          }
+        }
+      ]
     }
   }
 }

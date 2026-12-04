@@ -28,9 +28,24 @@ export interface MockMintOptions {
   username?: string
   minSendableMsat?: number
   maxSendableMsat?: number
-  /** withheld on minting, advertised in the payRequest metadata */
+  /**
+   * withheld on minting, advertised as lnurlcash.fees {base_msat, ppm} and
+   * quoted as each mint invoice's lnurlcash.credit (luds 3751008)
+   */
   baseFeeMsat?: number
   feePpm?: number
+  /**
+   * 'lnurlcash' (default) puts LUD-25's fields in one lnurlcash object;
+   * 'flat' spells them at the top level with a "Mint fees:" metadata token,
+   * as before luds 3751008. Non-compliant.
+   */
+  shape?: 'lnurlcash' | 'flat'
+  /** advertise lnurlcash.fees (default), a MUST */
+  feesAdvertised?: boolean
+  /** quote lnurlcash.credit with every mint invoice (default), a MUST */
+  quotesCredit?: boolean
+  /** serve the mint payRequest at _@ as well as mint@ (default), as LUD-26 has it */
+  underscoreMint?: boolean
   /**
    * 'trailing' is the LUD-25 wire format (r || s || recovery id). 'leading'
    * reproduces the layout lnurl-mint once emitted, forwarding its node's
@@ -40,7 +55,7 @@ export interface MockMintOptions {
   /**
    * Certify every note issued with a cs1 over hex(Q), a bearer note
    * included (default). LUD-25 makes certifying a MUST (luds fd80cdd);
-   * false withholds c/c2 everywhere, which the grader fails.
+   * false withholds c everywhere, which the grader fails.
    */
   signatures?: boolean
   /**
@@ -59,16 +74,24 @@ export interface MockMintOptions {
   goneAtInfo?: 'zero' | 'error'
   /** The reason an uncredited note gets. Default "unknown note" (luds fd80cdd). */
   unknownReason?: string
-  /** Publish mintPubkey on the mint payRequest (default), a MUST since luds fd80cdd. */
+  /** Publish lnurlcash.mintPubkey on the mint payRequest (default), a MUST since luds fd80cdd. */
   payRequestMintPubkey?: boolean
   /** Cache-Control: no-store on the withdraw endpoint and callback (default). */
   noStore?: boolean
   /** non-compliant: name verify URLs by the payment hash rather than an unguessable token */
   verifyByPaymentHash?: boolean
-  /** non-compliant: accept a split amount that is not whole satoshis */
-  acceptsSubSatSplit?: boolean
-  /** non-compliant: credit msat-exact rather than rounded down to whole satoshis */
-  msatExactCredit?: boolean
+  /** non-compliant: refuse a swap amount that is not whole satoshis, as luds fd80cdd until 67fbf61 had it */
+  refusesMsatAmounts?: boolean
+  /** non-compliant: charge swaps the base-fee algebra from before luds 9f2f8b5 */
+  chargesSwapFees?: boolean
+  /** non-compliant: take a swap sent by GET, as before luds bea9255 */
+  swapsByGet?: boolean
+  /** non-compliant: answer a swap's POST without Access-Control-Allow-Origin: * */
+  noSwapCors?: boolean
+  /** what a second mint invoice for a pending Q gets: 'pending' (default), or non-compliant 'issued' */
+  pendingQuote?: 'pending' | 'issued'
+  /** what a retried mint request gets: 'replay' (default) the original invoice, or non-compliant 'fresh' */
+  quoteRetry?: 'replay' | 'fresh'
   /**
    * The hosts a spend's signature may be bound to, as a list or a
    * comma-separated string. Unset, the hostname the mock was reached at.
@@ -115,14 +138,12 @@ export interface MockMintOptions {
   meltAlwaysFails?: boolean
   /** non-compliant: generate the replacement secret SERVICE-side and hand it back */
   serverGeneratedSecrets?: boolean
-  /** ceiling the mint fee to a whole sat, as dni's lnurl-mint does; the same note as the rounded-down credit */
-  roundFeeToSat?: boolean
-  /** withhold this many msat on top of the fee */
+  /** non-compliant: round the credit down to whole satoshis, below what the fees give */
+  creditRoundedToSat?: boolean
+  /** non-compliant: quote and credit this many msat less than the fees give */
   extraFeeMsat?: number
-  /** non-compliant: accept a split with no p2, generating the change note instead of refusing */
-  acceptsMissingP2?: boolean
-  /** non-compliant: split without taking the base fee out of change, and so without its floor */
-  splitIgnoresBaseFee?: boolean
+  /** non-compliant: credit this many msat less than the invoice quoted */
+  creditBelowQuote?: number
   /** delay before responding, in milliseconds */
   slowMs?: number
   /** reject splits and mints, as a mint winding down does */
@@ -150,9 +171,9 @@ export interface MockMintOptions {
   unverifiedCk1?: boolean
   /** non-compliant: answer the informational GET for a k1 by its Q, never verifying the spend */
   infoSkipsVerification?: boolean
-  /** non-compliant: match a retried mutation on raw strings rather than the notes they name */
+  /** non-compliant: match a retried swap on raw strings rather than the notes they name */
   replayMatchesStrings?: boolean
-  /** the reason a p1/p2 naming a note already in use gets; LUD-25 fixes "already in use" */
+  /** the reason a p or mint comment naming an outstanding or burned note gets; LUD-25 fixes "already in use" */
   alreadyInUseReason?: string
   /** non-compliant: refuse a cp1 wherever one may go, as a mint without key-path notes does */
   refusesCp1Outputs?: boolean
@@ -197,13 +218,12 @@ export interface MockMintOptions {
    */
   signWithPreviousKey?: boolean
   /**
-   * What a retried mutation gets. A rotate, split or merge is a GET and
-   * HTTP stacks retry a GET on a dropped connection, so a SERVICE sees
-   * the byte-identical request twice. 'replay' (default) returns the
+   * What a retried swap or melt gets. A WALLET that never heard an
+   * outcome sends the same request again. 'replay' (default) returns the
    * original success as LUD-25 requires; 'refuse' is the non-compliant
-   * fixture. The same request means the same set of notes burned, the
-   * same p1, the same p2 and the same amount, all compared as the Qs they
-   * decode to; anything else naming a burned input is refused as before.
+   * fixture. The same swap means the same set of notes burned and the
+   * same p and amounts in the same order, compared as the Qs they decode
+   * to; anything else naming a burned input is refused as before.
    */
   retriedMutation?: RetriedMutation
   /**
@@ -283,16 +303,20 @@ export interface MockMintOptions {
   registeredAddress?: boolean
   /** default 'alice' */
   registeredUsername?: string
-  /** the address fee per registration, advertised as Mint fees' third value; 0 is free */
+  /** the address fee per registration, charged with the registration's own pr; 0 is free */
   addressFeeMsat?: number
-  /** what the registration invoice charges, when not what is advertised */
-  addressFeeChargedMsat?: number
   /** non-compliant: serve an address before its fee settles */
   publishesUnpaidAddress?: boolean
   /** non-compliant: accept any registration, update or unregister proof */
   registrationUnverified?: boolean
-  /** non-compliant: verify the 0.15 register message, which binds no cx1 */
-  registrationWithoutCx1?: boolean
+  /** non-compliant: verify proofs over sha256 of the messages before luds 139c239, not their tagged hash */
+  legacyProofs?: boolean
+  /** non-compliant: answer a repeated registration "already registered", not as a retry */
+  refusesRegistrationRetry?: boolean
+  /** non-compliant: serve no cx1 check at mint@?cx1= */
+  noCx1Check?: boolean
+  /** non-compliant: issue a mint invoice for a comment naming a registered share's next keys */
+  acceptsShareKeyComments?: boolean
   /** non-compliant: let a POST replace a registration */
   overwritesRegistration?: boolean
   /**
@@ -300,7 +324,7 @@ export interface MockMintOptions {
    * cx1 once off file; 'byCx1' compares the string rather than x(P)
    */
   reusesCx1?: boolean | 'afterUnregister' | 'byCx1'
-  /** non-compliant: register `mint` or a username containing `+` */
+  /** non-compliant: register `mint`, `_` or a username outside a-z0-9-_. */
   acceptsReservedUsernames?: boolean
   /** non-compliant: verify only one of an update's two proofs */
   updateChecksOnly?: 'sig' | 'newsig'
@@ -316,7 +340,7 @@ export interface MockMintOptions {
   addressCommentAllowed?: boolean
   /** non-compliant: answer <name>+<tag> as an unknown user */
   plusTagUnknown?: boolean
-  /** non-compliant: an address advertising other Mint fees than mint@ */
+  /** non-compliant: an address advertising other fees than mint@ */
   addressFeesDiffer?: boolean
   /** non-compliant: publish the share's cx1 as the retired text/cpub hint */
   addressHint?: boolean
@@ -378,6 +402,8 @@ export interface MockMintState {
       pr?: string
       /** the username an address payment credits */
       share?: string
+      /** what the mint request asked to pay, so a retry is recognised */
+      requestAmount?: number
       /** the username an address fee holds */
       registrationFor?: string
       /** hex(Q) an address payment was credited at, once settled */
@@ -422,7 +448,7 @@ export interface MockMintState {
    * fee's registration. Null for an unknown payment hash.
    */
   settle(paymentHash: string): MockMintState['invoices'] extends Map<string, infer I> ? I | null : never
-  /** LUD-26 registrations, by lowercase username */
+  /** LUD-26 registrations, by username */
   registrations: Map<string, MockRegistration>
 }
 

@@ -70,19 +70,42 @@ const fakeInvoice = (amountMsat, preimage) => {
   return bech32.encode(`lnbc${encodeAmountHrp(amountMsat)}`, words, 10_000)
 }
 
+// The msat a BOLT-11 invoice states, or null where it states none (or is no
+// invoice the mock can read).
+const bolt11AmountMsat = pr => {
+  const m = String(pr).toLowerCase().match(/^ln(?:bc|tb|bcrt|tbs|sb)(\d+)([munp]?)1/)
+  if (!m) return null
+  const per = {'': 1e11, m: 1e8, u: 1e5, n: 100, p: 0.1}[m[2]]
+  const msat = Number(m[1]) * per
+  return Number.isInteger(msat) ? msat : null
+}
+
 const DEFAULTS = {
   username: 'mint',
   minSendableMsat: 1000,
   maxSendableMsat: 100_000_000,
-  // fee withheld on minting, advertised in the payRequest metadata
+  // fee withheld on minting, advertised as lnurlcash.fees {base_msat, ppm}
+  // and quoted as each mint invoice's lnurlcash.credit (luds 3751008)
   baseFeeMsat: 0,
   feePpm: 0,
+  // Put LUD-25's fields in one lnurlcash object, as luds 3751008 does.
+  // 'flat' spells them at the top level, as every mint did before, with a
+  // "Mint fees:" metadata token. Non-compliant.
+  shape: 'lnurlcash',
+  // Advertise lnurlcash.fees, a MUST. Off is non-compliant.
+  feesAdvertised: true,
+  // Quote lnurlcash.credit with every mint invoice, a MUST. Off is
+  // non-compliant.
+  quotesCredit: true,
+  // Serve the mint payRequest at _@ as well as mint@, as LUD-26 has a
+  // SERVICE do (luds f3440f5). Off is non-compliant for LUD-26.
+  underscoreMint: true,
   // 'trailing' is the LUD-25 wire format (r || s || recovery id). 'leading'
   // reproduces the layout lnurl-mint once emitted, forwarding its node's
   // signmessage output unreordered.
   signatureLayout: 'trailing',
   // Certify every note it issues with a cs1 over hex(Q), a bearer note
-  // included. LUD-25 makes that a MUST (luds fd80cdd); false withholds c/c2
+  // included. LUD-25 makes that a MUST (luds fd80cdd); false withholds c
   // entirely, as a SERVICE with no signer does. Non-compliant.
   signatures: true,
   // The time a certificate carries (luds fd80cdd). 'now' is compliant;
@@ -103,7 +126,8 @@ const DEFAULTS = {
   // and the callback. LUD-25 fixes it as exactly "unknown note" (luds
   // fd80cdd); older mints said "Unknown note.". Non-compliant otherwise.
   unknownReason: 'unknown note',
-  // Publish mintPubkey on the mint payRequest, a MUST since luds fd80cdd.
+  // Publish lnurlcash.mintPubkey on the mint payRequest, a MUST since luds
+  // fd80cdd.
   payRequestMintPubkey: true,
   // Answer the withdraw endpoint and the callback with Cache-Control:
   // no-store, which LUD-25 has a SERVICE do where spends travel (a SHOULD).
@@ -112,9 +136,25 @@ const DEFAULTS = {
   // luds fd80cdd. true names it by the invoice's payment hash instead, which
   // anyone holding the invoice knows. Non-compliant.
   verifyByPaymentHash: false,
-  // Accept a split whose amount is not whole satoshis. Non-compliant since
-  // luds fd80cdd.
-  acceptsSubSatSplit: false,
+  // Refuse a swap amount that is not whole satoshis, as LUD-25 did from
+  // luds fd80cdd until 67fbf61. Non-compliant: amounts are whole msat.
+  refusesMsatAmounts: false,
+  // Charge swaps the fee algebra LUD-25 had before luds 9f2f8b5: a split's
+  // base fee out of its change, a merge refunding (n - 1) base fees.
+  // Non-compliant: swaps are free.
+  chargesSwapFees: false,
+  // Take a swap sent by GET with its parameters in the query string, as
+  // before luds bea9255. Non-compliant: a GET without pr is refused.
+  swapsByGet: false,
+  // Answer a swap's POST without Access-Control-Allow-Origin: *.
+  // Non-compliant.
+  noSwapCors: false,
+  // What a second mint invoice for a Q an open one names gets: 'pending',
+  // as LUD-25 fixes it, or 'issued', a second invoice. Non-compliant.
+  pendingQuote: 'pending',
+  // What a retried mint request gets: 'replay', the original invoice, or
+  // 'fresh', a new one. Non-compliant.
+  quoteRetry: 'replay',
   // The hosts a spend's signature may be bound to. Unset, the mock takes
   // the hostname it was reached at, which is what a note URL for it names.
   domains: undefined,
@@ -152,18 +192,16 @@ const DEFAULTS = {
   // fail every melt's payment, restoring the note
   meltAlwaysFails: false,
   // non-compliant: generate the replacement secret SERVICE-side and hand
-  // it back, the exposure LUD-25's p1/p2 exist to close
+  // it back, the exposure LUD-25's p exists to close
   serverGeneratedSecrets: false,
-  // round the total mint fee up to a whole sat, as dni's lnurl-mint does.
-  // For a whole-satoshi gross that is the same as rounding the credit
-  // down, which LUD-25 requires since luds fd80cdd
-  roundFeeToSat: false,
-  // non-compliant: keep the credit msat-exact rather than rounding it down
-  // to whole satoshis, as LUD-25 did before luds fd80cdd
-  msatExactCredit: false,
-  // beyond the band: withhold this much on top of the ceilinged fee, the
-  // one thing the minted-value check must still catch
+  // non-compliant: round the credit down to whole satoshis, as LUD-25 had
+  // it from luds fd80cdd until 67fbf61, quoting and crediting less than
+  // the fees promise
+  creditRoundedToSat: false,
+  // non-compliant: quote and credit this much less than the fees give
   extraFeeMsat: 0,
+  // non-compliant: credit this much less than the invoice quoted
+  creditBelowQuote: 0,
   // non-compliant: serve the preimage from /verify before settlement. On
   // a mint that value IS the bearer secret of the note the payment will
   // create, so this hands the note to anyone holding the payment hash
@@ -192,11 +230,11 @@ const DEFAULTS = {
   // answer the informational GET for a k1 from its Q alone, never checking
   // that the spend opens it
   infoSkipsVerification: false,
-  // match a retried mutation on the raw k1, p1 and p2 strings rather than
+  // match a retried swap on the raw k1 and p strings rather than
   // the notes they decode to, so a retry spelling the same spend another
   // way is refused as already spent
   replayMatchesStrings: false,
-  // the reason a p1/p2 naming a note already outstanding or burned gets.
+  // the reason a p naming a note already outstanding or burned gets.
   // LUD-25 fixes it as exactly "already in use"
   alreadyInUseReason: 'already in use',
   // refuse a cp1 wherever one may go, as a mint that never took up key
@@ -241,10 +279,10 @@ const DEFAULTS = {
   // the signer does, and it is the only way a note the mint issues on
   // demand can carry an old key's signature.
   signWithPreviousKey: false,
-  // What a retried mutation gets. A rotate, split or merge is a GET, and
-  // HTTP stacks retry a GET when the connection they used is dropped, so
-  // a SERVICE sees the byte-identical request twice. 'replay' is the
-  // conforming default. 'refuse' is retained as the adversarial fixture.
+  // What a retried swap or melt gets. A connection dropped mid-request
+  // leaves a WALLET to send it again, so a SERVICE sees the same request
+  // twice. 'replay' is the conforming default. 'refuse' is retained as the
+  // adversarial fixture.
   retriedMutation: 'replay',
   // Liabilities. Off means 404, exactly as before; on serves GET /stats.
   stats: false,
@@ -288,13 +326,11 @@ const DEFAULTS = {
   //   'acceptsBoth'    - non-compliant: accepts k1 and h together
   // Set false only to model an older SERVICE, which the grader now fails.
   hashLookup: true,
-  // LUD-25 lets a SERVICE refuse an oversized merge outright rather than
-  // let the URL be mangled upstream. 0 is no explicit cap; a positive number
-  // refuses more than that many k1 with the draft's own reason string.
+  // LUD-25 lets a SERVICE cap how many k1 and how many p a swap carries,
+  // refusing more with "too many k1" or "too many p". 0 is no cap.
   mergeCap: 0,
-  // non-compliant: answer OK to an oversized merge whatever its inputs -
-  // what a mint that parses a truncated k1 list and shrugs looks like from
-  // outside. It has minted an output against notes it never saw.
+  // non-compliant: answer OK to an oversized swap whatever its inputs. It
+  // has minted an output against notes it never saw.
   acceptsOversizedMerge: false,
   // Add the optional bound LUD-21 receipt to an honestly bound quote and
   // its verify response. Requires mintToHash, verify and signatures; off
@@ -347,25 +383,33 @@ const DEFAULTS = {
   // registering one first and check the notes it credits against luds' own.
   registeredAddress: false,
   registeredUsername: 'alice',
-  // the LUD-26 address fee per registration, advertised as the third value
-  // of Mint fees; 0 is free
+  // the LUD-26 address fee per registration, charged with the registration's
+  // own pr and advertised nowhere else (luds e9535ec); 0 is free
   addressFeeMsat: 0,
-  // what the registration invoice actually charges, when it is not what is
-  // advertised: above it, or anything at all with no fee advertised
-  addressFeeChargedMsat: undefined,
   // non-compliant: serve the address before its fee settles
   publishesUnpaidAddress: false,
   // non-compliant: accept any sig and newsig, never verifying either
   registrationUnverified: false,
-  // non-compliant: verify the 0.15 register message, which binds no cx1
-  registrationWithoutCx1: false,
+  // non-compliant: verify proofs over sha256 of the messages before luds
+  // 139c239, LNURLcash:<action>:<domain>:<username>[:<cx1>], not their
+  // tagged hash
+  legacyProofs: false,
+  // non-compliant: answer a repeated registration "already registered",
+  // not as a retry
+  refusesRegistrationRetry: false,
+  // non-compliant: serve no cx1 check at mint@?cx1=
+  noCx1Check: false,
+  // non-compliant: issue a mint invoice for a comment naming a registered
+  // share's next keys
+  acceptsShareKeyComments: false,
   // non-compliant: let a POST replace a registration
   overwritesRegistration: false,
   // non-compliant: true accepts any cx1 again; 'afterUnregister' forgets a
   // cx1 once its username is unregistered; 'byCx1' compares the cx1 string
   // rather than x(P), so another chain code or parity walks past
   reusesCx1: false,
-  // non-compliant: register the reserved username mint, or one with a +
+  // non-compliant: register the reserved usernames mint and _, or one
+  // outside a-z0-9-_.
   acceptsReservedUsernames: false,
   // non-compliant: verify only one of an update's two proofs, 'sig' or
   // 'newsig' being the one checked
@@ -380,7 +424,7 @@ const DEFAULTS = {
   noMutationCors: false,
   noPreflight: false,
   // non-compliant: an address payRequest that sets commentAllowed, takes a
-  // +tag as an unknown user, advertises other fees than mint@, or still
+  // +tag as an unknown user, advertises other fees than mint@'s, or still
   // publishes the share's cx1 as the retired text/cpub hint
   addressCommentAllowed: false,
   plusTagUnknown: false,
@@ -469,15 +513,15 @@ export const createMockMint = async (options = {}) => {
   const outputInUse = qHex =>
     notes.has(qHex) || invoiceNotes.has(qHex) || boundOutputs.has(qHex)
 
-  // What makes a request the same request: the same set of notes burned,
-  // the same p1, the same p2, the same amount. Matched on the Qs they
-  // decode to, since one note may be opened by more than one valid spend
-  // and named by more than one spelling (luds 6e865b1). The inputs are a
-  // set, because a merge naming the same notes in a different order is the
-  // same merge. Anything else naming a burned input is a double-spend and
-  // gets the ordinary refusal, so no oracle appears.
-  const swapIdentity = (inputs, out1, out2, amountRaw) =>
-    [[...inputs].sort().join(','), out1 ?? '', out2 ?? '', amountRaw ?? ''].join('|')
+  // What makes a swap the same swap: the same set of notes burned, the
+  // same p and amount in the same order. Matched on the Qs they decode to,
+  // since one note may be opened by more than one valid spend and named by
+  // more than one spelling (luds 6e865b1). The inputs are a set, because a
+  // merge naming the same notes in a different order is the same merge.
+  // Anything else naming a burned input is a double-spend and gets the
+  // ordinary refusal, so no oracle appears.
+  const swapIdentity = (inputs, outputs, amounts) =>
+    [[...inputs].sort().join(','), outputs.join(','), amounts.join(',')].join('|')
 
   const signWith = (digest, key) => {
     const lead = secp256k1.sign(digest, key, {format: 'recovered', prehash: false})
@@ -580,10 +624,19 @@ export const createMockMint = async (options = {}) => {
           : usedKeys.has(decoded.xOnly)
   const encodeCx1Of = decoded => bech32m.encode('cx', bech32m.toWords(concat(decoded.chainCode, decoded.pubkey)), 200)
 
-  const verifyProof = (message, sigHex, xOnlyHex) => {
+  // A registration proof: BIP-340 over tagged_hash("LNURLcash/<action>",
+  // message) (luds 139c239), or under legacyProofs over sha256 of the
+  // message before it.
+  const taggedHash = (tag, message) => {
+    const t = sha256(utf8ToBytes(tag))
+    return sha256(concat(t, t, utf8ToBytes(message)))
+  }
+  const verifyProof = (action, domain, username, cx1, sigHex, xOnlyHex) => {
     if (opts.registrationUnverified) return true
+    const message = action === 'unregister' ? `${domain}:${username}` : `${domain}:${username}:${String(cx1).toLowerCase()}`
+    const digest = opts.legacyProofs ? sha256(utf8ToBytes(`LNURLcash:${action}:${message}`)) : taggedHash(`LNURLcash/${action}`, message)
     try {
-      return schnorr.verify(hexToBytes(sigHex), sha256(utf8ToBytes(message)), hexToBytes(xOnlyHex))
+      return schnorr.verify(hexToBytes(sigHex), digest, hexToBytes(xOnlyHex))
     } catch {
       return false
     }
@@ -597,39 +650,54 @@ export const createMockMint = async (options = {}) => {
 
   // The address fee invoice, held against a registration until it settles.
   const addressFeeInvoice = username => {
-    const charged = opts.addressFeeChargedMsat ?? opts.addressFeeMsat
-    if (!(charged > 0)) return null
+    if (!(opts.addressFeeMsat > 0)) return null
     const preimage = bytesToHex(randomBytes(32))
     const paymentHash = noteId(preimage)
-    const pr = fakeInvoice(charged, preimage)
-    invoices.set(paymentHash, {amountMsat: charged, preimage, settled: false, pr, registrationFor: username})
+    const pr = fakeInvoice(opts.addressFeeMsat, preimage)
+    invoices.set(paymentHash, {amountMsat: opts.addressFeeMsat, preimage, settled: false, pr, registrationFor: username})
     return {pr, paymentHash}
   }
 
+  // A LUD-16 username: a-z0-9-_. only, and neither mint nor _, which serve
+  // the mint payRequest (luds f3440f5).
+  const usernameAllowed = username =>
+    opts.acceptsReservedUsernames || (/^[a-z0-9\-_.]+$/.test(username) && username !== opts.username && username !== 'mint' && username !== '_')
+
+  // The cx1 check at mint@?cx1= (luds edaecdf): the username while that cx1
+  // is registered or held, "cx1 already used" if its x(P) was accepted
+  // before, "unknown cx1" otherwise.
+  const checkCx1 = cx1 => {
+    const decoded = decodeCx1(cx1)
+    if (!decoded) return {status: 'ERROR', reason: 'invalid cx1'}
+    const same = r => bytesToHex(r.chainCode) === bytesToHex(decoded.chainCode) && bytesToHex(r.pubkey) === bytesToHex(decoded.pubkey)
+    for (const [username, r] of registrations) if (same(r)) return {status: 'OK', username}
+    return {status: 'ERROR', reason: usedKeys.has(decoded.xOnly) ? reasons.used : 'unknown cx1'}
+  }
+
   // What a registration request does, given its method and form. The
-  // domains are the ones a spend may be bound to: the SERVICE's own.
+  // domains are the ones a proof may be bound to: the SERVICE's own.
   const handleRegistration = (method, rawUsername, form, domains) => {
-    const username = rawUsername.toLowerCase()
+    const username = rawUsername
     const current = registrations.get(username)
     const cx1 = form.get('cx1')?.trim() ?? ''
     const sig = form.get('sig')?.trim() ?? ''
-    const signedBy = (action, xOnly, boundCx1 = cx1) =>
-      domains.some(domain => {
-        const base = `LNURLcash:${action}:${domain}:${username}`
-        const message =
-          action === 'unregister' ? base : opts.registrationWithoutCx1 && action === 'register' ? base : `${base}:${boundCx1}`
-        return verifyProof(message, action === 'register' && form.has('newsig') && method === 'PUT' ? form.get('newsig').trim() : sig, xOnly)
-      })
+    const verified = (action, boundCx1, sigHex, xOnly) =>
+      domains.some(domain => verifyProof(action, domain, username, boundCx1, sigHex, xOnly))
+    const sameShare = (r, decoded) =>
+      bytesToHex(r.chainCode) === bytesToHex(decoded.chainCode) && bytesToHex(r.pubkey) === bytesToHex(decoded.pubkey)
 
     if (method === 'POST') {
-      if (!username || ((username.includes('+') || username === opts.username || username === '_') && !opts.acceptsReservedUsernames)) {
-        return {status: 'ERROR', reason: 'username not allowed'}
-      }
+      if (!usernameAllowed(username)) return {status: 'ERROR', reason: 'username not allowed'}
       const decoded = decodeCx1(cx1)
       if (!decoded) return {status: 'ERROR', reason: 'invalid cx1'}
-      if (!signedBy('register', decoded.xOnly)) return {status: 'ERROR', reason: 'invalid signature'}
-      if (current && !opts.overwritesRegistration) return {status: 'ERROR', reason: reasons.taken}
+      if (!verified('register', cx1, sig, decoded.xOnly)) return {status: 'ERROR', reason: 'invalid signature'}
+      // 1. a retry: the same username for the same share, held or registered
+      if (current && sameShare(current, decoded) && !opts.refusesRegistrationRetry) {
+        return current.paid ? {status: 'OK'} : {status: 'OK', pr: invoices.get(current.paymentHash)?.pr}
+      }
+      // 2. a share accepted before; 3. a username taken
       if (cx1Used(decoded)) return {status: 'ERROR', reason: reasons.used}
+      if (current && !opts.overwritesRegistration) return {status: 'ERROR', reason: reasons.taken}
       const fee = addressFeeInvoice(username)
       const registration = registerShare(username, cx1, {paid: fee === null})
       if (fee) {
@@ -644,22 +712,46 @@ export const createMockMint = async (options = {}) => {
       const decoded = decodeCx1(cx1)
       if (!decoded) return {status: 'ERROR', reason: 'invalid cx1'}
       const newsig = form.get('newsig')?.trim() ?? ''
-      const sigOk = domains.some(domain => verifyProof(`LNURLcash:update:${domain}:${username}:${cx1}`, sig, current.xOnly))
-      const newsigOk = domains.some(domain => verifyProof(`LNURLcash:register:${domain}:${username}:${cx1}`, newsig, decoded.xOnly))
-      if ((!sigOk && opts.updateChecksOnly !== 'newsig') || (!newsigOk && opts.updateChecksOnly !== 'sig')) {
+      // the PUT's newsig is the register proof a POST would carry: a
+      // repeated PUT is a retry, answered by 1 and 2 first
+      if (!verified('register', cx1, newsig, decoded.xOnly) && opts.updateChecksOnly !== 'sig') {
         return {status: 'ERROR', reason: 'invalid signature'}
       }
+      if (sameShare(current, decoded)) return {status: 'OK'}
       if (cx1Used(decoded)) return {status: 'ERROR', reason: reasons.used}
+      if (!verified('update', cx1, sig, current.xOnly) && opts.updateChecksOnly !== 'newsig') {
+        return {status: 'ERROR', reason: 'invalid signature'}
+      }
       registerShare(username, cx1, {paid: true})
       return {status: 'OK'}
     }
 
-    // DELETE
-    if (!current) return {status: 'ERROR', reason: reasons.unknown}
-    const ok = opts.unregisterUnverified || domains.some(domain => verifyProof(`LNURLcash:unregister:${domain}:${username}`, sig, current.xOnly))
+    // DELETE: a free or held username is "unknown user", sig unchecked
+    if (!current || !current.paid) return {status: 'ERROR', reason: reasons.unknown}
+    const ok = opts.unregisterUnverified || verified('unregister', null, sig, current.xOnly)
     if (!ok) return {status: 'ERROR', reason: 'invalid signature'}
     registrations.delete(username)
     return {status: 'OK'}
+  }
+
+  // The keys a mint comment must not name: the 20 after each registered
+  // share's highest used index (luds 2551fbd).
+  const nextShareKeys = () => {
+    const keys = new Set()
+    for (const r of registrations.values()) {
+      if (!r.paid) continue
+      let highest = -1
+      for (let i = 0; i < 1000; i++) {
+        const q = shareNote(r, i)
+        if (q !== null && notes.has(q)) highest = i
+        else if (i > highest + 20) break
+      }
+      for (let i = highest + 1; i <= highest + 20; i++) {
+        const q = shareNote(r, i)
+        if (q !== null) keys.add(q)
+      }
+    }
+    return keys
   }
 
   // Settling an invoice: what a node would report, and what the test hook
@@ -694,33 +786,27 @@ export const createMockMint = async (options = {}) => {
   // takes a cp1 or a hex h, for the helpers below that only name a note.
   const qOfK1 = k1 => spendOf(k1)?.q ?? null
 
+  // The credit a mint of `gross` msat is quoted: gross - base -
+  // floor(gross * ppm / 1e6), whole msat (luds 67fbf61).
   const applyFee = gross => {
     const proportional =
       Math.floor(gross / 1e6) * opts.feePpm +
       Math.floor(((gross % 1e6) * opts.feePpm) / 1e6)
-    let fee = opts.baseFeeMsat + proportional
-    if (opts.roundFeeToSat) fee = Math.ceil(fee / 1000) * 1000
-    fee += opts.extraFeeMsat
-    const net = Math.max(0, gross - fee)
-    // the credit is rounded down to whole satoshis (luds fd80cdd)
-    return opts.msatExactCredit ? net : Math.floor(net / 1000) * 1000
+    const net = gross - opts.baseFeeMsat - proportional - opts.extraFeeMsat
+    return opts.creditRoundedToSat ? Math.floor(net / 1000) * 1000 : net
   }
+  const MIN_NOTE_MSAT = 1000
+  const minSendableMsat = opts.minSendableMsat
 
-  // The advertised minimum must survive the advertised fee: a minSendable
-  // whose note nets nothing invites a payment /p/cb then refuses. Binary
-  // search for the smallest gross that still nets at least 1 msat -
-  // applyFee is non-decreasing, so the minimum exists and is exact.
-  const minSendableMsat = (() => {
-    let hi = opts.minSendableMsat + opts.baseFeeMsat + 1000
-    while (applyFee(hi) < 1) hi *= 2
-    let lo = 0
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi) / 2)
-      if (applyFee(mid) >= 1) hi = mid
-      else lo = mid + 1
-    }
-    return Math.max(opts.minSendableMsat, lo)
-  })()
+  // The fees a mint payRequest and a withdrawRequest advertise, the same in
+  // both (luds cbe3ffb).
+  const feesObject = (extra = 0) => ({base_msat: opts.baseFeeMsat + extra, ppm: opts.feePpm})
+  // LUD-25's fields on another LUD's response: one lnurlcash object, or
+  // under shape 'flat' the top-level spelling from before luds 3751008.
+  const cashFields = fields => {
+    const present = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined))
+    return opts.shape === 'flat' ? present : {lnurlcash: present}
+  }
 
   const state = {
     notes,
@@ -867,20 +953,23 @@ export const createMockMint = async (options = {}) => {
       })
       return res.end()
     }
-    if (registrationMatch && ['POST', 'PUT', 'DELETE'].includes(req.method)) {
+    // A form body, for every request that carries one.
+    const readForm = async () => {
       const chunks = []
       for await (const chunk of req) chunks.push(chunk)
-      const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'))
-      const domains = opts.domains
-        ? asList(opts.domains).map(d => d.toLowerCase())
-        : [new URL(`http://${req.headers.host}`).hostname.toLowerCase()]
+      return new URLSearchParams(Buffer.concat(chunks).toString('utf8'))
+    }
+    const domainsOf = () =>
+      opts.domains ? asList(opts.domains).map(d => d.toLowerCase()) : [new URL(`http://${req.headers.host}`).hostname.toLowerCase()]
+    if (registrationMatch && ['POST', 'PUT', 'DELETE'].includes(req.method)) {
+      const form = await readForm()
       let username
       try {
         username = decodeURIComponent(registrationMatch[1])
       } catch {
         username = ''
       }
-      const body = handleRegistration(req.method, username, form, domains)
+      const body = handleRegistration(req.method, username, form, domainsOf())
       res.writeHead(200, {
         'content-type': 'application/json',
         ...(opts.noMutationCors ? {} : {'access-control-allow-origin': '*'})
@@ -888,12 +977,14 @@ export const createMockMint = async (options = {}) => {
       return res.end(JSON.stringify(body))
     }
 
-    // Every other protocol endpoint is a GET, and /w/cb mutates on whatever
-    // arrives - an OPTIONS preflight or a stray POST must never reach a
-    // handler. The grader checks exactly this.
-    if (req.method !== 'GET') {
-      return sendRaw({status: 'ERROR', reason: 'Not found.'}, 404)
+    // A swap and an internal transfer are form-encoded POSTs (luds bea9255);
+    // every other protocol endpoint is a GET. An OPTIONS request must never
+    // reach a handler that mutates - the grader checks exactly this.
+    const postable = url.pathname === '/w/cb' || /^\/p\/cb\/[^/]+$/.test(url.pathname)
+    if (req.method !== 'GET' && !(req.method === 'POST' && postable)) {
+      return sendRaw({status: 'ERROR', reason: 'Not found.'}, req.method === 'OPTIONS' ? 204 : 404)
     }
+    const form = req.method === 'POST' ? await readForm() : null
 
     if (opts.slowMs) await new Promise(r => setTimeout(r, opts.slowMs))
     const send = (body, status = 200) => {
@@ -902,9 +993,10 @@ export const createMockMint = async (options = {}) => {
         res.end('{ this is not json')
         return
       }
+      const cors = !(req.method === 'POST' && opts.noSwapCors)
       res.writeHead(status, {
         'content-type': 'application/json',
-        'access-control-allow-origin': '*',
+        ...(cors ? {'access-control-allow-origin': '*'} : {}),
         ...(opts.noStore && (url.pathname === '/w' || url.pathname === '/w/cb') ? {'cache-control': 'no-store'} : {})
       })
       res.end(JSON.stringify(body))
@@ -927,29 +1019,29 @@ export const createMockMint = async (options = {}) => {
       } catch {
         user = ''
       }
-      // LUD-16's +tag is ignored: <name>+<tag> pays <name>'s share.
+      // LUD-16's +tag is stripped: <name>+<tag> pays <name>'s share.
       const name = opts.plusTagUnknown ? user : user.split('+')[0]
-      const feeToken = (baseFeeMsat, feePpm) =>
-        baseFeeMsat > 0 || feePpm > 0 || opts.addressFeeMsat > 0
-          ? `Mint fees: ${baseFeeMsat},${feePpm}${opts.addressFeeMsat > 0 ? `,${opts.addressFeeMsat}` : ''}`
-          : null
       const withdrawLink =
         opts.withdrawLinkForm === 'plain' ? `${origin}/w` : `lnurlw://${req.headers.host}/w`
+      const fees = opts.feesAdvertised ? feesObject() : undefined
+      // the flat shape's fee advertisement, as it was before luds 3751008
+      const flatFee = () =>
+        opts.shape === 'flat' && (opts.baseFeeMsat > 0 || opts.feePpm > 0) ? [['text/plain', `Mint fees: ${opts.baseFeeMsat},${opts.feePpm}`]] : []
+      const servesMint = name === opts.username || (name === '_' && opts.underscoreMint)
+      // The cx1 check (luds edaecdf): mint@?cx1=<cx1>.
+      if (servesMint && q.has('cx1') && !opts.noCx1Check) return send(checkCx1(q.get('cx1')))
       const registration = registrations.get(name)
-      if (name !== opts.username && name !== '_') {
+      if (!servesMint) {
         if (!registration || !(registration.paid || opts.publishesUnpaidAddress)) {
           return send({status: 'ERROR', reason: reasons.unknown})
         }
-        // A LUD-26 Lightning Address: mint@'s withdrawLink and fees, no
+        // A LUD-26 Lightning Address: mint@'s lnurlcash object, no
         // commentAllowed, minting into the share's next unused key.
         const metadata = [
-          ['text/plain', `a mock LNURLcash Lightning Address - nothing here is payable`],
-          ['text/identifier', `${name}@${req.headers.host}`]
+          ['text/plain', `Pay ${name}@${req.headers.host}`],
+          ['text/identifier', `${name}@${req.headers.host}`],
+          ...flatFee()
         ]
-        const fee = opts.addressFeesDiffer
-          ? feeToken(opts.baseFeeMsat + 1000, opts.feePpm)
-          : feeToken(opts.baseFeeMsat, opts.feePpm)
-        if (fee) metadata.push(['text/plain', fee])
         if (opts.addressHint) metadata.push(['text/cpub', `${registration.cx1}:0`])
         return send({
           tag: 'payRequest',
@@ -957,43 +1049,33 @@ export const createMockMint = async (options = {}) => {
           minSendable: minSendableMsat,
           maxSendable: opts.maxSendableMsat,
           metadata: JSON.stringify(metadata),
-          withdrawLink,
-          disposable: false,
+          ...cashFields({
+            withdrawLink,
+            mintPubkey: opts.payRequestMintPubkey ? pubkey : undefined,
+            fees: opts.feesAdvertised ? feesObject(opts.addressFeesDiffer ? 1000 : 0) : undefined
+          }),
           ...(opts.addressCommentAllowed ? {commentAllowed: 64} : {})
         })
       }
-      const metadata = [
-        ['text/plain', 'a mock LNURLcash mint - nothing here is payable'],
-        ['text/identifier', `${name}@${req.headers.host}`]
-      ]
-      const fee = feeToken(opts.baseFeeMsat, opts.feePpm)
-      if (fee) metadata.push(['text/plain', fee])
+      const metadata = [['text/plain', `Mint a note at ${req.headers.host}`], ...flatFee()]
       return send({
         tag: 'payRequest',
         callback: `${origin}/p/cb`,
         minSendable: minSendableMsat,
         maxSendable: opts.maxSendableMsat,
         metadata: JSON.stringify(metadata),
-        withdrawLink,
-        disposable: false,
-        // "I accept an h on my pay callback". Every mint has a payRequest
-        // and the mint address document is experimental, so this is the
-        // one a wallet should decide from. Spread in last and only when
+        // LUD-25: a mint payRequest carries a lnurlcash object and a
+        // commentAllowed of at least 64, so the comment can name the note.
+        ...(opts.commentAllowed ? {commentAllowed: opts.commentAllowed} : {}),
+        ...cashFields({
+          withdrawLink,
+          mintPubkey: opts.payRequestMintPubkey || (opts.mintReceipt && opts.verify && opts.signatures) ? pubkey : undefined,
+          fees
+        }),
+        // "I accept an h on my pay callback". Spread in last and only when
         // the option is on, so a mock started with no options answers
         // exactly what it always answered.
-        ...(mintToHashPlaces.has('payRequest') ? {mintToHash: true} : {}),
-        // LUD-25: "A mint payLink intending to support this SHOULD
-        // advertise a commentAllowed of at least 64". A payRequest field
-        // only - the mint address document is a withdrawRequest, where a
-        // LUD-12 comment has nowhere to go.
-        ...(opts.commentAllowed ? {commentAllowed: opts.commentAllowed} : {}),
-        // A receipt verifier needs the signing key before payment. The
-        // baseline mock remains byte-for-byte unchanged when receipts are
-        // off; a real node-key signer can alternatively be recovered from
-        // the BOLT-11 invoice itself.
-        ...(opts.payRequestMintPubkey || (opts.mintReceipt && opts.verify && opts.signatures)
-          ? {mintPubkey: pubkey}
-          : {})
+        ...(mintToHashPlaces.has('payRequest') ? {mintToHash: true} : {})
       })
     }
 
@@ -1098,10 +1180,35 @@ export const createMockMint = async (options = {}) => {
       return send(body)
     }
 
+    // The hosts a spend's signature may be bound to: what the mock was told,
+    // or the hostname it was reached at, never the port.
+    const domains = opts.domains
+      ? asList(opts.domains).map(d => d.toLowerCase())
+      : [new URL(origin).hostname.toLowerCase()]
+    const lax = {
+      unverifiedCk1: opts.unverifiedCk1,
+      leafVersion: opts.leafVersionUnchecked,
+      opSuccess: opts.opSuccessUnchecked,
+      timeClaims: timeRulesSkipped(opts.ignoresTimeClaims)
+    }
+    // Does this spend open this note, right now? The mock's clock is the
+    // only one there is: a timelock it honours is its own assertion.
+    const opens = (spend, note) => {
+      if (opts.refusesLocktimes && spend.kind === 'script' && spend.locktime !== 0) {
+        return {ok: false, reason: 'locktimes are not supported here', specific: true}
+      }
+      return judge(spend, {domains, now: nowSecs(), lockedAt: note.lockedAt, lax})
+    }
+    const offCurveOk = opts.acceptsOffCurveCp1
+    const outputOf = ref =>
+      ref === null || (opts.refusesCp1Outputs && !hOf(ref)) ? null : noteOf(ref, {offCurveOk})
+
     // ---- LUD-26 Lightning Address pay callback ----
     //
-    // No comment is read: the note lands at the share's next unused key,
-    // picked when the invoice settles, never now.
+    // A GET asks for an invoice: no comment is read, the note lands at the
+    // share's next unused key, picked when the invoice settles, never now.
+    // A POST is an internal transfer (luds f3440f5): one note burned, its
+    // full value credited there, no fees.
     const addressCallback = url.pathname.match(/^\/p\/cb\/([^/]+)$/)
     if (addressCallback) {
       let name
@@ -1112,17 +1219,38 @@ export const createMockMint = async (options = {}) => {
       }
       const registration = registrations.get(name)
       if (!registration || !(registration.paid || opts.publishesUnpaidAddress)) return fail(reasons.unknown)
+      const params = form ?? q
+      const amount = Number(params.get('amount'))
+      if (form) {
+        const k1s = form.getAll('k1').map(v => v.trim())
+        if (k1s.length !== 1 || form.has('p') || form.has('pr')) return fail('an internal transfer carries exactly one k1, and no p or pr')
+        const spend = spendOf(k1s[0])
+        if (!spend) return fail('That k1 is no spend.')
+        const note = notes.get(spend.q)
+        if (!note) return fail(boundOutputs.has(spend.q) ? 'pending' : opts.unknownReason)
+        const verdict = opens(spend, note)
+        if (!verdict.ok) return fail(verdict.specific ? verdict.reason : 'That spend does not open the note.')
+        const retryKey = `transfer|${spend.q}|${name}`
+        if (opts.retriedMutation === 'replay' && swaps.has(retryKey)) return send({status: 'OK'})
+        if (note.state === 'burned') return fail(opts.burnedReason)
+        if (note.state === 'pending') return fail('pending')
+        if (amount !== note.amountMsat) return fail(`amount must be the note's value, ${note.amountMsat} msat`)
+        note.state = 'burned'
+        creditShare(registration, note.amountMsat)
+        swaps.set(retryKey, [])
+        return send({status: 'OK'})
+      }
+      if (q.has('k1')) return fail('a k1 is sent to a Lightning Address only as an internal transfer, by POST')
       if (opts.sunset) return fail('This mint is sunsetting - minting is disabled.')
-      const amount = Number(q.get('amount'))
-      if (!Number.isFinite(amount) || amount <= 0) return fail('Invalid amount.')
+      if (!Number.isSafeInteger(amount) || amount <= 0) return fail('Invalid amount.')
       if (amount < minSendableMsat || amount > opts.maxSendableMsat) return fail('Amount out of range.')
-      const net = applyFee(amount)
-      if (net <= 0) return fail('Amount too small to mint a note.')
+      const credit = applyFee(amount)
+      if (credit < MIN_NOTE_MSAT) return fail('insufficient value')
       const preimage = bytesToHex(randomBytes(32))
       const paymentHash = noteId(preimage)
       const pr = fakeInvoice(amount, preimage)
-      invoices.set(paymentHash, {amountMsat: net, preimage, settled: false, pr, share: name})
-      const body = {pr, disposable: false}
+      invoices.set(paymentHash, {amountMsat: credit - opts.creditBelowQuote, preimage, settled: false, pr, share: name})
+      const body = {pr, routes: [], ...(opts.quotesCredit ? cashFields({credit}) : {})}
       if (opts.verify) body.verify = `${origin}/verify/${verifyTokenOf(paymentHash)}`
       return send(body)
     }
@@ -1132,15 +1260,37 @@ export const createMockMint = async (options = {}) => {
       if (opts.sunset) {
         return fail('This mint is sunsetting - minting is disabled.')
       }
+      // a k1 at a pay callback is an internal transfer, which only a
+      // registered address takes, by POST (luds f3440f5)
+      if (q.has('k1')) return fail('a mint payRequest takes no k1')
       const amount = Number(q.get('amount'))
-      if (!Number.isFinite(amount) || amount <= 0) {
+      if (!Number.isSafeInteger(amount) || amount <= 0) {
         return fail('Invalid amount.')
       }
       if (amount < minSendableMsat || amount > opts.maxSendableMsat) {
         return fail('Amount out of range.')
       }
-      const net = applyFee(amount)
-      if (net <= 0) return fail('Amount too small to mint a note.')
+      const credit = applyFee(amount)
+      if (credit < MIN_NOTE_MSAT) return fail('insufficient value')
+
+      // A mint request naming a Q is answered by that Q's state (luds
+      // 4c4719b): a retry of an open invoice's request gets that invoice,
+      // any other request naming its Q "pending", an outstanding or burned
+      // note "already in use".
+      const answerUsed = named => {
+        const open = boundOutputs.get(named)
+        if (open) {
+          const invoice = invoices.get(open)
+          if (invoice?.requestAmount === amount && opts.quoteRetry === 'replay') return send(invoice.body)
+          if (opts.pendingQuote === 'issued' || opts.mintToHashAcceptsUsedH) return null
+          return fail('pending')
+        }
+        if (opts.mintToHashAcceptsUsedH) return null
+        const note = notes.get(named)
+        if (note) return fail(note.state === 'pending' ? 'pending' : opts.alreadyInUseReason)
+        if (invoiceNotes.has(named) && !opts.mintToHashAcceptsUsedH) return fail(opts.alreadyInUseReason)
+        return null
+      }
 
       // ---- naming the note you are buying ----
       //
@@ -1157,32 +1307,19 @@ export const createMockMint = async (options = {}) => {
         const sent = q.get('h')
         if (sent !== null) {
           // Hex is case-insensitive, so both spellings are the same 32
-          // bytes and name one output, not two. A WALLET must send
-          // lowercase; a SERVICE that keyed the string it was handed
-          // would file the note under the upper-case spelling and never
-          // find it when the wallet asked the withdraw endpoint for its
-          // own lowercase secret. Normalised here, before the collision
-          // check, or an upper-case spelling walks straight past it.
+          // bytes and name one output, not two, normalised here, before
+          // the collision check.
           const wellFormed = /^[0-9a-f]{64}$/i.test(sent)
-          // Both refusals come BEFORE an invoice exists, which is the
-          // whole point: a wallet must never pay for a quote this mint
-          // was always going to reject.
+          // Both refusals come BEFORE an invoice exists: a wallet must
+          // never pay for a quote this mint was always going to reject.
           if (!wellFormed && !opts.mintToHashAcceptsMalformedH) {
             return fail('Invalid h.')
           }
-          // An output already spoken for must never be minted over.
-          // Refused with the reason the extension has always given, so a
-          // probe learns nothing about which notes exist here.
           const named = wellFormed ? noteOf(sent) : null
-          if (named && outputInUse(named) && !opts.mintToHashAcceptsUsedH) {
-            return fail('Invalid or already spent k1.')
-          }
           if (wellFormed) {
             requested = named
             // The echo says "this quote is bound", so an honest mint
-            // sets it exactly when it did bind. mintToHashIgnoresH is the
-            // mint that says it and does not; leaving 'quote' out of
-            // mintToHashAdvertisedOn is the mint that does and does not say.
+            // sets it exactly when it did bind.
             echoBound = mintToHashPlaces.has('quote')
             if (!opts.mintToHashIgnoresH) {
               boundTo = named
@@ -1192,13 +1329,9 @@ export const createMockMint = async (options = {}) => {
         }
       }
 
-      // The LUD-25 spelling. It is mandatory for every mint quote: a cp1<Q>,
-      // or a bearer note's hex h. The additive `h` spelling may corroborate
+      // The LUD-25 spelling, mandatory for every mint request: a cp1<Q>, or
+      // a bearer note's hex h. The additive `h` spelling may corroborate
       // it, but never substitutes for it and must name the same note.
-      let namedByComment = false
-      // >= 64, the same threshold the runner reads the capability at: a
-      // commentAllowed too short to carry a 32-byte hash is not this
-      // capability, so nothing about it may be required either.
       if (opts.commentAllowed >= 64) {
         const sent = q.get('comment')
         const hex = sent === null ? null : hOf(sent)
@@ -1207,38 +1340,35 @@ export const createMockMint = async (options = {}) => {
             ? null
             : noteOf(sent, {offCurveOk: opts.acceptsOffCurveCp1})
         if (named) {
-          // Same collision rule the `h` spelling gets: an output already
-          // spoken for must never be minted over, whichever parameter
-          // named it, in whichever spelling.
-          if (outputInUse(named) && !opts.mintToHashAcceptsUsedH) {
-            return fail('Invalid or already spent k1.')
-          }
           if (requested !== null && requested !== named && !opts.mintToHashIgnoresH) {
             return fail('h and comment must name the same output.')
           }
-          // The normative comment always binds the quote. The defect flag
-          // only models an extension implementation that ignores or fails
-          // to compare h.
+          // a registered share's next keys are never named by a WALLET
+          if (!opts.acceptsShareKeyComments && nextShareKeys().has(named)) {
+            return fail("that key belongs to a registered share")
+          }
           boundTo = named
           boundH = hex
-          namedByComment = true
         } else if (
           !opts.commentFallsBack &&
           !(opts.commentFallsBackWhenAbsent && sent === null)
         ) {
           // A mint quote without the mandatory comment can only fall back
-          // to the payment preimage. The current draft forbids that even
-          // when the additive `h` field happened to name an output too.
+          // to the payment preimage, which the current draft forbids.
           return fail(
             "Missing or malformed comment: a cp1<Q>, or a bearer note's hex-encoded h, is required to mint."
           )
         }
       }
+      if (boundTo) {
+        const used = answerUsed(boundTo)
+        if (used !== null) return used
+      }
 
       const preimage = bytesToHex(randomBytes(32))
       const paymentHash = noteId(preimage)
       const pr = fakeInvoice(amount, preimage)
-      const invoice = {amountMsat: net, preimage, settled: false, pr}
+      const invoice = {amountMsat: credit - opts.creditBelowQuote, preimage, settled: false, pr, requestAmount: amount}
       if (boundTo) {
         invoice.boundTo = boundTo
         invoice.boundH = boundH
@@ -1246,7 +1376,7 @@ export const createMockMint = async (options = {}) => {
       }
       invoices.set(paymentHash, invoice)
       invoiceNotes.add(bearer(hexToBytes(paymentHash)).q)
-      const body = {pr, disposable: false}
+      const body = {pr, routes: [], ...(opts.quotesCredit ? cashFields({credit}) : {})}
       // Verify is safe for every conforming quote because comment-bound
       // minting makes the payment preimage ordinary settlement proof. The
       // conditional remains only so the mock can reproduce the retired
@@ -1254,19 +1384,11 @@ export const createMockMint = async (options = {}) => {
       const verifySafe =
         !(opts.commentAllowed >= 64) || Boolean(boundTo) || opts.verifyOnUnnamedMint
       if (opts.verify && verifySafe) body.verify = `${origin}/verify/${verifyTokenOf(paymentHash)}`
-      // Appended last, and only when the quote really was bound, so a
-      // mock that was never told about any of this answers byte for byte
-      // what it always answered.
       if (echoBound) body.mintToHash = true
-      if (
-        echoBound &&
-        boundH &&
-        opts.mintReceipt &&
-        opts.verify &&
-        opts.signatures
-      ) {
-        body.mint = {h: boundH, amount: net}
+      if (echoBound && boundH && opts.mintReceipt && opts.verify && opts.signatures) {
+        body.mint = {h: boundH, amount: invoice.amountMsat}
       }
+      invoice.body = body
       return send(body)
     }
 
@@ -1302,66 +1424,31 @@ export const createMockMint = async (options = {}) => {
       return send(body)
     }
 
-    // The hosts a spend's signature may be bound to: what the mock was told,
-    // or the hostname it was reached at, never the port.
-    const domains = opts.domains
-      ? asList(opts.domains).map(d => d.toLowerCase())
-      : [new URL(origin).hostname.toLowerCase()]
-    const lax = {
-      unverifiedCk1: opts.unverifiedCk1,
-      leafVersion: opts.leafVersionUnchecked,
-      opSuccess: opts.opSuccessUnchecked,
-      timeClaims: timeRulesSkipped(opts.ignoresTimeClaims)
-    }
-    // Does this spend open this note, right now? The mock's clock is the
-    // only one there is: a timelock it honours is its own assertion.
-    const opens = (spend, note) => {
-      if (opts.refusesLocktimes && spend.kind === 'script' && spend.locktime !== 0) {
-        return {ok: false, reason: 'locktimes are not supported here', specific: true}
-      }
-      return judge(spend, {domains, now: nowSecs(), lockedAt: note.lockedAt, lax})
-    }
-    const offCurveOk = opts.acceptsOffCurveCp1
-    const outputOf = ref =>
-      ref === null || (opts.refusesCp1Outputs && !hOf(ref)) ? null : noteOf(ref, {offCurveOk})
-
     // ---- LUD-03 informational GET ----
+    //
+    // Every Q is answered by its state (luds 4c4719b): outstanding with its
+    // value and certificate, pending (mid-melt, or named by an open mint
+    // invoice) and burned worth 0 with no certificate, unknown as
+    // "unknown note".
     if (url.pathname === '/w') {
       const k1 = q.has('k1') ? q.get('k1').trim() : null
       // The lookup that keeps the spend off the wire: `p` names the note by
-      // its cp1 or a bearer note's hex h. Only
-      // ever read here, never at the callback, where p1/p2 name NEW notes.
+      // its cp1 or a bearer note's hex h. Only ever read here, never in
+      // place of a spend at the callback.
       const asked = q.has('p') ? q.get('p').trim() : null
       if (k1 !== null && asked !== null && opts.hashLookup !== 'acceptsBoth') return fail('Specify exactly one of k1 or p.')
-      if (k1 === null && asked !== null && opts.hashLookup) {
-        const qHex = outputOf(asked)
-        if (!qHex) return fail(opts.unknownReason)
-        const held = notes.get(qHex)
-        const invent = opts.hashLookup === 'answersUnknown' && !held
-        if (!invent) {
-          if (!held) return fail(opts.unknownReason)
-          if (held.state === 'burned') {
-            if (opts.hashLookup === 'hidesSpent') return fail(opts.unknownReason)
-            if (opts.goneAtInfo === 'error') return fail(opts.burnedReason)
-          }
-          if (held.state === 'pending' && opts.goneAtInfo === 'error') return fail('pending')
-        }
-        // a burned or mid-melt note is worth 0, uncertified (luds fd80cdd)
-        const gone = held && held.state !== 'outstanding'
-        const value = gone ? 0 : held?.amountMsat ?? 21000
-        const sig = held && !gone ? certify(qHex, value, {h: held.h}) : undefined
+      const answer = (qHex, held, echo) => {
+        const live = held && held.state === 'outstanding'
+        const value = live ? held.amountMsat : held ? 0 : boundOutputs.has(qHex) ? 0 : 21000
+        const sig = live ? certify(qHex, value, {h: held.h}) : undefined
         return send({
           tag: 'withdrawRequest',
           callback: `${origin}/w/cb`,
-          // k1 is omitted: a wallet asking by p already holds the spend,
-          // or it asks on behalf of someone who does.
-          ...(opts.hashLookup === 'echoesK1' ? {k1: 'c'.repeat(64)} : {}),
+          ...(echo === undefined ? {} : {k1: echo}),
+          defaultDescription: 'an LNURLcash note',
           minWithdrawable: value,
           maxWithdrawable: value + opts.lieAboutValue,
-          defaultDescription: 'an LNURLcash note',
-          // Keep the mock's optional way-home extension identical for
-          // secret-free and raw-secret lookups. This is test fixture policy,
-          // not a requirement imposed on a reference mint.
+          // LUD-19 payLink, a MUST: it tells a WALLET the link is a note.
           ...(opts.noteInfoPayLink
             ? {
                 payLink: opts.payLinkOffOrigin
@@ -1369,143 +1456,49 @@ export const createMockMint = async (options = {}) => {
                   : `${origin}/.well-known/lnurlp/${opts.username}`
               }
             : {}),
-          mintPubkey: pubkey,
-          ...(sig ? {c: sig} : {})
+          ...cashFields({mintPubkey: pubkey, fees: opts.feesAdvertised ? feesObject() : undefined, c: sig})
         })
+      }
+      // a Q named by an open mint invoice is pending, as a melting one is
+      const goneAsError = held => {
+        if (opts.goneAtInfo !== 'error') return null
+        if (held?.state === 'burned') return opts.burnedReason
+        if (held?.state === 'pending') return 'pending'
+        return null
+      }
+      if (k1 === null && asked !== null && opts.hashLookup) {
+        const qHex = outputOf(asked)
+        if (!qHex) return fail(opts.unknownReason)
+        const held = notes.get(qHex)
+        const known = held || boundOutputs.has(qHex)
+        if (!known && opts.hashLookup !== 'answersUnknown') return fail(opts.unknownReason)
+        if (held?.state === 'burned' && opts.hashLookup === 'hidesSpent') return fail(opts.unknownReason)
+        const refused = goneAsError(held)
+        if (refused) return fail(refused)
+        // k1 is omitted: a wallet asking by p already holds the spend, or
+        // asks on behalf of someone who does.
+        return answer(qHex, held, opts.hashLookup === 'echoesK1' ? 'c'.repeat(64) : undefined)
       }
       if (!k1) return fail('Specify exactly one of k1 or p.')
       const spend = spendOf(k1)
       if (!spend) return fail('That k1 is no spend.')
       const note = notes.get(spend.q)
-      if (!note) return fail(opts.unknownReason)
+      if (!note && !boundOutputs.has(spend.q)) return fail(opts.unknownReason)
       // LUD-25: the spend is verified in full before anything is said, so
       // a holder checking a note learns whether the spend it holds really
       // opens it. A script path's own reason is safe to pass on.
       if (!opts.infoSkipsVerification) {
-        const verdict = opens(spend, note)
+        const verdict = opens(spend, note ?? {lockedAt: nowSecs()})
         if (!verdict.ok) return fail(verdict.specific ? verdict.reason : 'That spend does not open the note.')
       }
-      if (opts.goneAtInfo === 'error') {
-        if (note.state === 'burned') return fail(opts.burnedReason)
-        if (note.state === 'pending') return fail('pending')
-      }
-      // a burned or mid-melt note is worth 0, uncertified (luds fd80cdd)
-      const gone = note.state !== 'outstanding'
-      const value = gone ? 0 : note.amountMsat
-      const sig = gone ? undefined : certify(spend.q, note.amountMsat, {h: note.h})
-      return send({
-        tag: 'withdrawRequest',
-        callback: `${origin}/w/cb`,
-        // echoed as it came, so a wallet can copy it straight into a note
-        // URL or the callback
-        k1: opts.echoWrongK1 ? 'f'.repeat(64) : k1,
-        minWithdrawable: value,
-        maxWithdrawable: value + opts.lieAboutValue,
-        defaultDescription: 'an LNURLcash note',
-        // Optional way-home extension used by consumer policy tests. A holder
-        // with nothing but a note can then reach the document carrying this
-        // mint's terms and retired signing keys. Reference implementations do
-        // not make this field mandatory on an informational note response.
-        ...(opts.noteInfoPayLink
-          ? {
-              payLink: opts.payLinkOffOrigin
-                ? 'https://elsewhere.example/.well-known/lnurlp/mint'
-                : `${origin}/.well-known/lnurlp/${opts.username}`
-            }
-          : {}),
-        mintPubkey: pubkey,
-        ...(sig ? {c: sig} : {})
-      })
+      const refused = goneAsError(note)
+      if (refused) return fail(refused)
+      // echoed as it came, so a wallet can copy it straight into a note URL
+      return answer(spend.q, note, opts.echoWrongK1 ? 'f'.repeat(64) : k1)
     }
 
-    // ---- the mutating callback ----
+    // ---- the callback: a melt is LUD-03's GET, a swap a POST ----
     if (url.pathname === '/w/cb') {
-      const k1s = q.getAll('k1').map(s => s.trim())
-      const pr = q.get('pr')
-      const amountRaw = q.get('amount')
-      const p1 = q.get('p1')
-      const p2 = q.get('p2')
-
-      if (k1s.length === 0) return fail('Missing k1.')
-      if (opts.acceptsOversizedMerge && k1s.length > 20) return send({status: 'OK'})
-      if (opts.mergeCap > 0 && k1s.length > opts.mergeCap) return fail('too many k1')
-      const spends = k1s.map(spendOf)
-      if (spends.some(spend => spend === null)) return fail('Invalid or already spent k1.')
-      const inputs = spends.map(spend => spend.q)
-      // One note named twice, in any two spellings, would count its value
-      // twice into the output - refused atomically, as the reference does.
-      if (new Set(inputs).size !== inputs.length) return fail('Invalid or already spent k1.')
-      if (pr && k1s.length > 1) return fail('pr must not be combined with multiple k1.')
-      if (pr && amountRaw) return fail('pr must not be combined with amount.')
-
-      // The notes to credit, checked before anything is resolved so a bad
-      // one never burns anything. opts.acceptsMissingP2
-      // is the misbehaviour where a SERVICE fills in the change note itself
-      // rather than refusing: whoever runs the mint is then a prior holder
-      // of half the split.
-      let out1 = null
-      let out2 = null
-      if (!pr) {
-        out1 = outputOf(p1)
-        if (!out1) return fail('missing p1')
-        if (amountRaw !== null) {
-          out2 = outputOf(p2)
-          if (!out2 && p2 !== null) return fail('missing p2')
-          if (!out2) {
-            if (!opts.acceptsMissingP2) return fail('missing p2')
-            out2 = bearer(randomBytes(32)).q
-          }
-        }
-      }
-
-      // Every spend is verified against its note, burned or not, so a
-      // retried burn can still be recognised as one.
-      const found = []
-      for (const [i, spend] of spends.entries()) {
-        const note = notes.get(spend.q)
-        if (!note) return fail(opts.unknownReason)
-        const verdict = opens(spend, note)
-        if (!verdict.ok) return fail(verdict.specific ? verdict.reason : 'Invalid or already spent k1.')
-        found.push({q: inputs[i], note})
-      }
-
-      // The retry branch, before anything is refused for a burned input.
-      // This path is a READ: it burns nothing, mints nothing and moves no
-      // balance, so it does not go through finish() either. The exact
-      // certificates are part of the recorded success, including which
-      // published key produced them during a deliberate key rotation.
-      const identity = opts.replayMatchesStrings
-        ? swapIdentity(k1s, p1, p2, amountRaw)
-        : swapIdentity(inputs, out1, out2, amountRaw)
-      if (opts.retriedMutation === 'replay' && !pr) {
-        const outputs = swaps.get(identity)
-        if (outputs) {
-          const replay = {status: 'OK'}
-          if (outputs[0].sig) replay.c = outputs[0].sig
-          if (outputs[1]) {
-            if (outputs[1].sig) replay.c2 = outputs[1].sig
-          }
-          if (opts.serverGeneratedSecrets) {
-            replay.k1 = 'a'.repeat(64)
-            if (outputs[1]) replay.change = 'b'.repeat(64)
-          }
-          return send(replay)
-        }
-      }
-
-      // A retried melt, the same note into the same pr, pending or settled,
-      // gets its original answer and the same verify (luds fd80cdd).
-      if (opts.retriedMutation === 'replay' && pr && melts.has(`${inputs[0]}|${pr}`)) {
-        return send(melts.get(`${inputs[0]}|${pr}`))
-      }
-
-      // a burned note is "already in use" at the callback too (LUD-25)
-      for (const {note} of found) {
-        if (note.state === 'burned') return fail(opts.burnedReason)
-        if (note.state === 'pending') return fail('pending')
-      }
-      const total = found.reduce((sum, f) => sum + f.note.amountMsat, 0)
-
       const finish = body => {
         if (opts.dropAfterMutation) {
           // the mutation has already been applied by this point: the caller
@@ -1517,27 +1510,44 @@ export const createMockMint = async (options = {}) => {
         if (opts.unconfirmedMutation) return send({acknowledged: true})
         return send(body)
       }
+      // The note a spend opens, checked: {q, note} or a refusal already sent.
+      const opened = spend => {
+        const note = notes.get(spend.q)
+        if (!note) return {refusal: boundOutputs.has(spend.q) ? 'pending' : opts.unknownReason}
+        const verdict = opens(spend, note)
+        if (!verdict.ok) return {refusal: verdict.specific ? verdict.reason : 'Invalid or already spent k1.'}
+        return {q: spend.q, note}
+      }
 
-      // melt
-      if (pr) {
-        const {note} = found[0]
+      // ---- melt ----
+      if (req.method === 'GET' && q.has('pr')) {
+        const k1s = q.getAll('k1').map(v => v.trim())
+        const pr = q.get('pr')
+        if (k1s.length !== 1) return fail('a melt spends exactly one k1')
+        const spend = spendOf(k1s[0])
+        if (!spend) return fail('Invalid or already spent k1.')
+        const found = opened(spend)
+        if (found.refusal) return fail(found.refusal)
+        const {note} = found
+        const meltKey = `${spend.q}|${pr}`
+        // A retried melt, the same note into the same pr, pending or
+        // settled, gets its original answer and the same verify.
+        if (opts.retriedMutation === 'replay' && melts.has(meltKey)) return send(melts.get(meltKey))
+        if (note.state === 'burned') return fail(opts.burnedReason)
+        if (note.state === 'pending') return fail('pending')
+        // a melt pays exactly the note's value: a pr for it, or amountless
+        const asked = bolt11AmountMsat(pr)
+        if (asked !== null && asked !== note.amountMsat) return fail(`pr must be for the note's value, ${note.amountMsat} msat, or carry no amount`)
         note.state = 'pending'
         note.pendingSince = Date.now()
         const body = {status: 'OK'}
-        // The melt's own payment preimage, which is NOT the note's spend and
-        // must never be conflated with it: by the time a melt proof exists
-        // the note that funded it is already burned.
+        // The melt's own payment preimage, which is NOT the note's spend.
         const meltPreimage = bytesToHex(randomBytes(32))
         const paymentHash = noteId(meltPreimage)
-        invoices.set(paymentHash, {
-          amountMsat: note.amountMsat,
-          preimage: meltPreimage,
-          settled: false,
-          pr
-        })
+        invoices.set(paymentHash, {amountMsat: note.amountMsat, preimage: meltPreimage, settled: false, pr})
         // a melt MUST carry verify (luds fd80cdd), and a retry gets it again
         if (opts.verify) body.verify = `${origin}/verify/${verifyTokenOf(paymentHash)}`
-        melts.set(`${inputs[0]}|${pr}`, body)
+        melts.set(meltKey, body)
         if (!opts.meltNeverSettles) {
           // a real melt settles asynchronously; the note is only burned
           // once the outgoing payment actually does
@@ -1546,7 +1556,7 @@ export const createMockMint = async (options = {}) => {
             if (opts.meltAlwaysFails) {
               note.state = 'outstanding'
               if (inv) inv.failed = true
-              melts.delete(`${inputs[0]}|${pr}`)
+              melts.delete(meltKey)
             } else {
               note.state = 'burned'
               if (inv) inv.settled = true
@@ -1556,73 +1566,84 @@ export const createMockMint = async (options = {}) => {
         return finish(body)
       }
 
-      // One Q cannot carry two notes, and a Q already in use - as a note in
-      // any state, as a mint invoice's fallback note, or as the output a
-      // bound quote is waiting to credit - must never be minted over: a
-      // burned note's spend is known to every previous holder, and an
-      // outstanding one's to whoever holds it now. LUD-25 fixes the reason,
-      // so a WALLET transferring to someone's next key knows to try the one
-      // after.
-      if (out2 && out2 === out1) return fail('p1 and p2 name the same note.')
-      for (const output of out2 ? [out1, out2] : [out1]) {
-        if (outputInUse(output)) return fail(opts.alreadyInUseReason)
+      // ---- swap ----
+      if (req.method === 'GET' && !opts.swapsByGet) return fail('a swap is a POST, with its parameters in the body; a GET is a melt and carries pr')
+      const params = form ?? q
+      if (params.has('pr')) return fail('a melt is a GET; a POST is a swap and carries no pr')
+      const k1s = params.getAll('k1').map(v => v.trim())
+      const ps = params.getAll('p').map(v => v.trim())
+      const amountsRaw = params.getAll('amount').map(v => v.trim())
+
+      if (k1s.length === 0) return fail('Missing k1.')
+      if (opts.acceptsOversizedMerge && k1s.length > 20) return send({status: 'OK', c: []})
+      if (opts.mergeCap > 0 && k1s.length > opts.mergeCap) return fail('too many k1')
+      if (opts.mergeCap > 0 && ps.length > opts.mergeCap) return fail('too many p')
+      if (ps.length === 0) return fail('missing p')
+      if (amountsRaw.length !== ps.length - 1) return fail('a swap carries exactly one fewer amount than p')
+      if (!amountsRaw.every(a => /^[0-9]+$/.test(a) && Number.isSafeInteger(Number(a)) && Number(a) > 0)) return fail('Invalid amount.')
+      const amounts = amountsRaw.map(Number)
+      if (opts.refusesMsatAmounts && amounts.some(a => a % 1000 !== 0)) return fail('amount must be whole satoshis')
+      if (opts.sunset && ps.length > k1s.length) return fail('This mint is sunsetting - splits are disabled.')
+
+      const spends = k1s.map(spendOf)
+      if (spends.some(spend => spend === null)) return fail('Invalid or already spent k1.')
+      const inputs = spends.map(spend => spend.q)
+      // One note named twice, in any two spellings, would count its value
+      // twice into the output - refused atomically.
+      if (new Set(inputs).size !== inputs.length) return fail('Invalid or already spent k1.')
+      const outputs = ps.map(outputOf)
+      if (outputs.some(o => o === null)) return fail('invalid p')
+      if (new Set(outputs).size !== outputs.length) return fail('two p name the same note')
+
+      // Every spend is verified against its note, burned or not, so a
+      // retried burn can still be recognised as one.
+      const found = []
+      for (const spend of spends) {
+        const f = opened(spend)
+        if (f.refusal) return fail(f.refusal)
+        found.push(f)
       }
 
-      // split
-      if (amountRaw !== null) {
-        if (opts.sunset) {
-          return fail('This mint is sunsetting - splits are disabled.')
+      // The retry branch, before anything is refused for a burned input.
+      // This path is a READ: it burns nothing and mints nothing.
+      const identity = opts.replayMatchesStrings ? swapIdentity(k1s, ps, amountsRaw) : swapIdentity(inputs, outputs, amountsRaw)
+      if (opts.retriedMutation === 'replay') {
+        const minted = swaps.get(identity)
+        if (minted) {
+          const replay = {status: 'OK'}
+          if (minted.every(o => o.sig)) replay.c = minted.map(o => o.sig)
+          if (opts.serverGeneratedSecrets) replay.k1 = 'a'.repeat(64)
+          return send(replay)
         }
-        const amount = Number(amountRaw)
-        if (!Number.isFinite(amount) || amount <= 0 || amount >= total) {
-          return fail('Invalid amount.')
-        }
-        // luds fd80cdd: a split amount MUST be whole satoshis
-        if (amount % 1000 !== 0 && !opts.acceptsSubSatSplit) return fail('amount must be whole satoshis')
-        // LUD-25: a fee-advertising SERVICE deducts base_fee_msat from
-        // every split's CHANGE - never from the requested amount - so a
-        // holder cannot dodge per-melt costs by splitting into dust. A
-        // change that cannot cover the fee, or would land at exactly
-        // nothing, refuses with the spec's own reason.
-        const changeBeforeFee = total - amount
-        // opts.splitIgnoresBaseFee: the misbehaviour where a SERVICE never
-        // learned the split-fee rule at all - no fee out of change, and so
-        // no floor to refuse against either.
-        let change
-        if (opts.splitIgnoresBaseFee) {
-          change = changeBeforeFee
-        } else {
-          if (changeBeforeFee < opts.baseFeeMsat) return fail('insufficient value')
-          change = changeBeforeFee - opts.baseFeeMsat
-        }
-        if (change < 1) return fail('insufficient value')
-        for (const {note} of found) note.state = 'burned'
-        const sig = mintNote(out1, amount, {h: hOf(p1)})
-        const sig2 = mintNote(out2, change, {h: hOf(p2)})
-        swaps.set(identity, [
-          {q: out1, amountMsat: amount, sig},
-          {q: out2, amountMsat: change, sig: sig2}
-        ])
-        const body = {status: 'OK'}
-        if (sig) body.c = sig
-        if (sig2) body.c2 = sig2
-        if (opts.serverGeneratedSecrets) {
-          body.k1 = 'a'.repeat(64)
-          body.change = 'b'.repeat(64)
-        }
-        return finish(body)
       }
 
-      // rotate (one k1) or merge (several) - same shape either way.
-      // LUD-25: a merge of n notes refunds (n - 1) base fees, since the
-      // SERVICE now faces one eventual melt instead of n. A rotate is a
-      // merge of one - refund exactly 0.
-      const refund = (k1s.length - 1) * opts.baseFeeMsat
+      for (const {note} of found) {
+        if (note.state === 'burned') return fail(opts.burnedReason)
+        if (note.state === 'pending') return fail('pending')
+      }
+      // A p naming a used Q is refused by its state: an outstanding or
+      // burned note "already in use", a pending one "pending".
+      for (const output of outputs) {
+        const held = notes.get(output)
+        if (held) return fail(held.state === 'pending' ? 'pending' : opts.alreadyInUseReason)
+        if (boundOutputs.has(output)) return fail('pending')
+        if (invoiceNotes.has(output)) return fail(opts.alreadyInUseReason)
+      }
+
+      // Swaps are free (luds 9f2f8b5): each p but the last is worth its
+      // amount, the last the rest. chargesSwapFees is the algebra before:
+      // value_out = value_in + (#in - #out) * base.
+      const total = found.reduce((sum, f) => sum + f.note.amountMsat, 0)
+      const fee = opts.chargesSwapFees ? (k1s.length - ps.length) * opts.baseFeeMsat : 0
+      const last = total - amounts.reduce((a, b) => a + b, 0) + fee
+      if (last < MIN_NOTE_MSAT) return fail('insufficient value')
+      const values = [...amounts, last]
+
       for (const {note} of found) note.state = 'burned'
-      const sig = mintNote(out1, total + refund, {h: hOf(p1)})
-      swaps.set(identity, [{q: out1, amountMsat: total + refund, sig}])
+      const minted = outputs.map((output, i) => ({q: output, amountMsat: values[i], sig: mintNote(output, values[i], {h: hOf(ps[i])})}))
+      swaps.set(identity, minted)
       const body = {status: 'OK'}
-      if (sig) body.c = sig
+      if (minted.every(o => o.sig)) body.c = minted.map(o => o.sig)
       if (opts.serverGeneratedSecrets) body.k1 = 'a'.repeat(64)
       return finish(body)
     }

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "spec": "LUD-25 draft (lnurl/luds#301)",
-  "description": "LUD-26 key-path notes (lnurl/luds fd80cdd). Every branch is a BIP39 seed (no passphrase) at one host. domain is the host's lowercase name without its port; cashHashingKey is the private key at m/139'/0, domainIndices the four raw uint32 read big-endian from HMAC-SHA256(cashHashingKey, utf8(domain)), used as BIP-32 indices exactly as they fall, and serviceRoot S = m/139'/d1/d2/d3/d4 as privateKey||chainCode hex. Below S everything is plain BIP-32: account a's wallet notes at S/a'/0/i, its change at S/a'/1/i, and share n at S/a'/2/n', exported as cx1 = bech32m(\"cx\", chainCode || P compressed), 65 bytes; share notes S/a'/2/n'/i equal CKDpub from the cx1 alone. A note's noteSecretKey is the BIP-32 private key at its path, notePubkeyCompressed its point, and notePubkey = Q = x(point), with no BIP-86 tweak. sighash is the BIP-341 key-path sighash of input 0 of the canonical spend transaction for domain, keyPathSignature BIP-340 with an all-zero aux_rand (the signer negates the key for an odd-y point), ck1 = bech32m(\"ck\", Q || signature). certificates are recoverable ECDSA by the mint key over sha256(sha256(\"Lightning Signed Message:\" || \"LNURLcash:<domain>:<amount_msat>:<hex(Q)>:<t>\")), the cs1 payload r || s || recovery-id || u32 t (69 bytes), HRP \"cs\" plus the BOLT-11 amount. addressProofs are BIP-340 (all-zero aux_rand) by the share's own key over sha256 of \"LNURLcash:register:<domain>:<username>:<cx1>\", \"LNURLcash:update:<domain>:<username>:<new cx1>\" (by the key on file) or \"LNURLcash:unregister:<domain>:<username>\", the username lowercased; a PUT carries an update sig and a register newsig by the new share. legacy records the superseded tweak schemes, for sweeping only.",
+  "description": "LUD-26 key-path notes (lnurl/luds 67fbf61). Every branch is a BIP39 seed (no passphrase) at one host. domain is the host's lowercase name without its port; cashHashingKey is the private key at m/139'/0, domainIndices the four raw uint32 read big-endian from HMAC-SHA256(cashHashingKey, utf8(domain)), used as BIP-32 indices exactly as they fall, and serviceRoot S = m/139'/d1/d2/d3/d4 as privateKey||chainCode hex. Below S everything is plain BIP-32: account a's wallet notes at S/a'/0/i, its change at S/a'/1/i, and share n at S/a'/2/n', exported as cx1 = bech32m(\"cx\", chainCode || P compressed), 65 bytes; share notes S/a'/2/n'/i equal CKDpub from the cx1 alone. A note's noteSecretKey is the BIP-32 private key at its path, notePubkeyCompressed its point, and notePubkey = Q = x(point), with no BIP-86 tweak. sighash is the BIP-341 key-path sighash of input 0 of the canonical spend transaction for domain, keyPathSignature BIP-340 with an all-zero aux_rand (the signer negates the key for an odd-y point), ck1 = bech32m(\"ck\", Q || signature). certificates are recoverable ECDSA by the mint key over sha256(sha256(\"Lightning Signed Message:\" || \"LNURLcash:<domain>:<amount_msat>:<hex(Q)>:<t>\")), the cs1 payload r || s || recovery-id || u32 t (69 bytes), HRP \"cs\" plus the BOLT-11 amount. addressProofs are BIP-340 (all-zero aux_rand) by the share's own key over BIP-340's tagged_hash(\"LNURLcash/register\", \"<domain>:<username>:<cx1>\"), tagged_hash(\"LNURLcash/update\", \"<domain>:<username>:<new cx1>\") (by the key on file) or tagged_hash(\"LNURLcash/unregister\", \"<domain>:<username>\"), the username lowercased; a PUT carries an update sig and a register newsig by the new share. legacy records the superseded tweak schemes, for sweeping only.",
   "conventions": {
     "serviceRoot": "m/139'/d1/d2/d3/d4",
     "hashingKey": "m/139'/0",
@@ -18,12 +18,12 @@
     "keyPathSignature": "BIP-340 Schnorr, 64 bytes, all-zero aux_rand, so a ck1 is a deterministic function of the key and the domain",
     "ck1Payload": "32-byte x-only public key || 64-byte Schnorr signature",
     "addressProofMessages": {
-      "register": "LNURLcash:register:<domain>:<username>:<cx1>",
-      "update": "LNURLcash:update:<domain>:<username>:<new cx1>",
-      "unregister": "LNURLcash:unregister:<domain>:<username>"
+      "register": "tagged_hash(\"LNURLcash/register\", <domain>:<username>:<cx1>)",
+      "update": "tagged_hash(\"LNURLcash/update\", <domain>:<username>:<new cx1>)",
+      "unregister": "tagged_hash(\"LNURLcash/unregister\", <domain>:<username>)"
     },
     "addressProofSigner": "the share's own key p at S/a'/2/n', verified against x(P) of the cx1 being registered, or of the one on file",
-    "addressProofEncoding": "UTF-8, username lowercased, sha256-hashed to 32 bytes, BIP-340 with an all-zero aux_rand",
+    "addressProofEncoding": "UTF-8, username and cx1 lowercased, BIP-340's tagged_hash with the action's tag, BIP-340 with an all-zero aux_rand",
     "certificateMessage": "LNURLcash:<domain>:<amount_msat>:<hex(Q)>:<t>",
     "certificateHrp": "cs || BOLT11_amount_suffix(amount_msat)",
     "cs1Payload": "r || s || recovery-id || u32 t (big-endian), 69 bytes, recovery-id 0 to 3, t the Unix time of signing in seconds"
@@ -1934,11 +1934,12 @@
       "domain": "mint.example",
       "username": "alice",
       "cx1": "cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
-      "message": "LNURLcash:register:mint.example:alice:cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
-      "digest": "6a2d0880b1d17fef5adddb0ace548971116702ae25e4943c660395c06ebb8ac2",
+      "tag": "LNURLcash/register",
+      "message": "mint.example:alice:cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
+      "digest": "58161abef0bd026f52fbd46b7406c8fcd116ad0b8f08783625f8035b0b62b482",
       "signerCx1": "cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
       "signerPubkey": "e0ae23f0701e424bf05fb75ff859e440fde2b81c775a40272e2a581d70e60ff3",
-      "signature": "9740e7b6715fa5c778c3ed37fdac8a00eaa90463439023f2f81136c40e1d5cd49880c3e4101fdb6c9eb4a956740b98f0a4aed16433ac5d88c10cada3193cb1b1"
+      "signature": "6960eb500f26a74b49a60d2a49f0c3862c734d55675a21fdae0e0bb9d9a5dbaba475638156c1c665dcf90feb313899dc1d87b5bd2ba674af07ac1db6c9fb29f3"
     },
     {
       "role": "sig",
@@ -1946,11 +1947,12 @@
       "domain": "mint.example",
       "username": "alice",
       "cx1": "cx16ev8xsp8tcdfl6f9k0w8mq0k2quy4vw2pzvgrqr7dh9gq4gzazmqyn3dylhpqfynkwjecd773etxv7teevwtxqcrg6rt24zh3ednq0tzmzzgqd",
-      "message": "LNURLcash:update:mint.example:alice:cx16ev8xsp8tcdfl6f9k0w8mq0k2quy4vw2pzvgrqr7dh9gq4gzazmqyn3dylhpqfynkwjecd773etxv7teevwtxqcrg6rt24zh3ednq0tzmzzgqd",
-      "digest": "9dcd4574f28b4af268325122af9b5626bf986b49d8235f01572e7b82c3facfb7",
+      "tag": "LNURLcash/update",
+      "message": "mint.example:alice:cx16ev8xsp8tcdfl6f9k0w8mq0k2quy4vw2pzvgrqr7dh9gq4gzazmqyn3dylhpqfynkwjecd773etxv7teevwtxqcrg6rt24zh3ednq0tzmzzgqd",
+      "digest": "ee7ca8c42eae40aa537f587bc802d2812df228d78aa3df385ecb1bc2b17cbd5e",
       "signerCx1": "cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
       "signerPubkey": "e0ae23f0701e424bf05fb75ff859e440fde2b81c775a40272e2a581d70e60ff3",
-      "signature": "e87e22a76d612d83f1dc16b0e5c957ea75cde737dcc00986f2be3a7f505e9dc18cb49446ae1fb75242c41facd3d9c4a23dea94795536f661a0441ac75fb06979"
+      "signature": "1fafb63bf94dc7e3cbe2006eddd0f1145f698471e4c9f0794c9b7beded3938e2c11b1717970357c721e2f0b6c0bd2e59a9d28d22bb74d22fe7dfbb06c00f5665"
     },
     {
       "role": "newsig",
@@ -1958,55 +1960,48 @@
       "domain": "mint.example",
       "username": "alice",
       "cx1": "cx16ev8xsp8tcdfl6f9k0w8mq0k2quy4vw2pzvgrqr7dh9gq4gzazmqyn3dylhpqfynkwjecd773etxv7teevwtxqcrg6rt24zh3ednq0tzmzzgqd",
-      "message": "LNURLcash:register:mint.example:alice:cx16ev8xsp8tcdfl6f9k0w8mq0k2quy4vw2pzvgrqr7dh9gq4gzazmqyn3dylhpqfynkwjecd773etxv7teevwtxqcrg6rt24zh3ednq0tzmzzgqd",
-      "digest": "c96ca1fe48c53023d93ecc25897237636e4a8915746f83303ed474cbabdb6507",
+      "tag": "LNURLcash/register",
+      "message": "mint.example:alice:cx16ev8xsp8tcdfl6f9k0w8mq0k2quy4vw2pzvgrqr7dh9gq4gzazmqyn3dylhpqfynkwjecd773etxv7teevwtxqcrg6rt24zh3ednq0tzmzzgqd",
+      "digest": "92fbb1caa8cb66cd3a703f4f4a07d942ca9615c448be5aa3b3be27bd6d66deb6",
       "signerCx1": "cx16ev8xsp8tcdfl6f9k0w8mq0k2quy4vw2pzvgrqr7dh9gq4gzazmqyn3dylhpqfynkwjecd773etxv7teevwtxqcrg6rt24zh3ednq0tzmzzgqd",
       "signerPubkey": "4e2d27ee102493b3a59c37de8e56667979cb1cb303034686b554578e5b303d62",
-      "signature": "24e2f5badd9f4ca89f6f85fe1b618b71e736028c4c57371cf254377c6b2768929b97be674e8efbdd1eddf88d2436a14aa617dd31661b00fe4bd9fe9afffb0197"
+      "signature": "94f111f548eedd2e8fba089257f63570cdb3f2b40fab4aebcfea492b1534dcb42be211b59363e7b9a652eaffb582b50af63ae4ee4c6476cd885378a84d41a801"
     },
     {
       "action": "unregister",
       "domain": "mint.example",
       "username": "alice",
       "cx1": null,
-      "message": "LNURLcash:unregister:mint.example:alice",
-      "digest": "40f483af32e4128bfa0c77d11a2e82fbca5bab00046b40c3f718257055ca5840",
+      "tag": "LNURLcash/unregister",
+      "message": "mint.example:alice",
+      "digest": "1ae89b0e768d34fdd90ef5b594e0ba50d720a5cfe3a2c10a43ab69ddde02f7c3",
       "signerCx1": "cx16ev8xsp8tcdfl6f9k0w8mq0k2quy4vw2pzvgrqr7dh9gq4gzazmqyn3dylhpqfynkwjecd773etxv7teevwtxqcrg6rt24zh3ednq0tzmzzgqd",
       "signerPubkey": "4e2d27ee102493b3a59c37de8e56667979cb1cb303034686b554578e5b303d62",
-      "signature": "f3874dfbe819a34282d4737c208e35d6bb67323ba59e08f30e48e7df50987bf992a19fbf6e00d4a3267383342cd3a01a0015b494f55aa281b8c6f31c471bcf9b"
+      "signature": "6783a1d216c62df28e937acb1a7337a14945e1598d1a34c82575d2dda156dceaa4be52c2db4d37b5a93fddce5ac2a9414f8daf89275f08b86e145525464ace87"
     },
     {
       "action": "register",
       "domain": "mint.example",
       "username": "bob",
       "cx1": "cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
-      "message": "LNURLcash:register:mint.example:bob:cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
-      "digest": "b4f0c0005f8d6f96055ea3d4ba5a4d0b31be7b40756e27342e77537f69d3d4d9",
+      "tag": "LNURLcash/register",
+      "message": "mint.example:bob:cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
+      "digest": "da61e69d9aae60f1becb5156acbd40ba5176192d112a13d0f0ab217e6ee1e7f0",
       "signerCx1": "cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
       "signerPubkey": "e0ae23f0701e424bf05fb75ff859e440fde2b81c775a40272e2a581d70e60ff3",
-      "signature": "fe79b3274fb49b19596959c3a2dec570413128a72406b9c2717eb53bd34abc2abe566442323d15eac944795c253dccc3f11723c2436495c5d2b8c7adae5f19ee"
+      "signature": "d9d64c3cd45305cfd84d41a222c92148c79ec72a323df48187c5ca8d2960ffeab4fbe6b3a4648c53bb24b833d83d58c4a9617e9995478bd114aca206444f7213"
     },
     {
       "action": "register",
       "domain": "moneyer.dev",
       "username": "alice",
       "cx1": "cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
-      "message": "LNURLcash:register:moneyer.dev:alice:cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
-      "digest": "754fdab9c1b5bcb639a5ee20f9cded9c133766685adbf1c4723ce79c3896909c",
+      "tag": "LNURLcash/register",
+      "message": "moneyer.dev:alice:cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
+      "digest": "81420cde3dec20bcca53eef7c12f9ab630931dcda7fcc57fbb0a1954fa276bfe",
       "signerCx1": "cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
       "signerPubkey": "e0ae23f0701e424bf05fb75ff859e440fde2b81c775a40272e2a581d70e60ff3",
-      "signature": "26c7131abbd863e4e28426573882df0fa944a9506703a5ea810fcc3595fc45390f86db2bb250136460f1b3cb703aae42cd3e8f6a6abb7909ca18cbb7d7aa0a46"
-    },
-    {
-      "action": "register",
-      "domain": "mint.example",
-      "username": "Alice",
-      "cx1": "cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
-      "message": "LNURLcash:register:mint.example:alice:cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
-      "digest": "6a2d0880b1d17fef5adddb0ace548971116702ae25e4943c660395c06ebb8ac2",
-      "signerCx1": "cx1ee6n2jd2ed5d9ygsx5drsf966fs7jvwj35n4p6ur583ae8l4e3gq9c9wy0c8q8jzf0c9ld6llpv7gs8au2upca66gqnju2jcr4cwvrlnng987r",
-      "signerPubkey": "e0ae23f0701e424bf05fb75ff859e440fde2b81c775a40272e2a581d70e60ff3",
-      "signature": "9740e7b6715fa5c778c3ed37fdac8a00eaa90463439023f2f81136c40e1d5cd49880c3e4101fdb6c9eb4a956740b98f0a4aed16433ac5d88c10cada3193cb1b1"
+      "signature": "bdd8d9313d5576bd78bb4597f1fadf6cee97da0706b39e8284cc4fbcd56b45d944a3d7dccfd49311b18beb28e518a5652297a6e1fd30970a5bc22aaba3c56748"
     }
   ],
   "legacy": {
