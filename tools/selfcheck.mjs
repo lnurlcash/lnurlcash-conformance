@@ -42,8 +42,15 @@ import {
   taprootTweak,
   tweakSecretKey
 } from '../runner/spend.mjs'
-import {decodeCx1 as graderDecodeCx1, encodeCx1 as graderEncodeCx1, registrationMessage, signRegistration, verifyRegistration} from '../runner/share.mjs'
-import {readFeeAdvertisement} from '../runner/index.mjs'
+import {
+  decodeCx1 as graderDecodeCx1,
+  encodeCx1 as graderEncodeCx1,
+  registrationMessage,
+  shareNoteQ as graderShareNoteQ,
+  signRegistration,
+  verifyRegistration
+} from '../runner/share.mjs'
+import {applyMintFee as graderApplyMintFee, readFees} from '../runner/index.mjs'
 
 const VECTORS = join(dirname(fileURLToPath(import.meta.url)), '..', 'vectors')
 const load = name => JSON.parse(readFileSync(join(VECTORS, name), 'utf8'))
@@ -138,58 +145,45 @@ check('every retry case follows the declared identity', () => {
   // whole content of this file, and a check that calls the function it is
   // checking proves only that the function is deterministic.
   const key = req =>
-    JSON.stringify([
-      [...req.k1].sort(),
-      req.p1 ?? null,
-      req.p2 ?? null,
-      req.amount ?? null
-    ])
+    JSON.stringify([req.k1.map(k => bytesToHex(decodeSpend(k).outputKey)).sort(), req.p.map(decodeNoteRef), req.amount])
   for (const c of retried.cases) {
-    assert(
-      Object.keys(retried.outcomes).includes(c.outcome),
-      `${c.name}: unknown outcome ${c.outcome}`
-    )
+    assert(Object.keys(retried.outcomes).includes(c.outcome), `${c.name}: unknown outcome ${c.outcome}`)
     for (const side of [c.recorded, c.retry]) {
       assert(Array.isArray(side.k1) && side.k1.length > 0, `${c.name}: a side names no inputs`)
-      assert(/^[0-9a-f]{64}$/.test(side.p1), `${c.name}: p1 is not a 32-byte hex id`)
-      if (side.p2 !== undefined) {
-        assert(/^[0-9a-f]{64}$/.test(side.p2), `${c.name}: p2 is not a 32-byte hex id`)
-      }
+      assert(side.p.length > 0 && side.p.every(p => decodeNoteRef(p)), `${c.name}: a p names no note`)
+      assert(side.amount.length === side.p.length - 1, `${c.name}: not one fewer amount than p`)
     }
-    const expected = key(c.recorded) === key(c.retry) ? 'replay' : 'double-spend'
+    const expected = key(c.recorded) === key(c.retry) ? 'replay' : 'already in use'
     assert(expected === c.outcome, `${c.name}: identity gives ${expected}, not ${c.outcome}`)
+  }
+  for (const c of retried.mints) {
+    const same = decodeNoteRef(c.recorded.comment) === decodeNoteRef(c.retry.comment)
+    const expected = same && c.recorded.amount === c.retry.amount ? 'replay' : same ? 'pending' : null
+    assert(expected === c.outcome, `${c.name}: ${expected}, not ${c.outcome}`)
   }
 })
 
 check('the retry set pins every way a request can differ', () => {
   const replays = retried.cases.filter(c => c.outcome === 'replay')
-  const refusals = retried.cases.filter(c => c.outcome === 'double-spend')
+  const refusals = retried.cases.filter(c => c.outcome === 'already in use')
   assert(replays.length >= 3, 'too few replay cases')
-  assert(refusals.length >= 5, 'too few double-spend cases')
+  assert(refusals.length >= 5, 'too few refused cases')
   assert(
     replays.some(c => c.recorded.k1.length > 1 && c.recorded.k1.join() !== c.retry.k1.join()),
     'nothing states that the inputs are a set rather than a sequence'
   )
-  assert(
-    replays.some(c => c.recorded.p2 !== undefined) &&
-      replays.some(c => c.recorded.p2 === undefined),
-    'the replay cases do not cover both a split and a rotate'
-  )
+  assert(replays.some(c => c.recorded.p.length > 1) && replays.some(c => c.recorded.p.length === 1), 'the replay cases do not cover both a split and a rotate')
   for (const [what, differs] of [
-    ['p1', c => c.recorded.p1 !== c.retry.p1],
-    ['p2', c => (c.recorded.p2 ?? null) !== (c.retry.p2 ?? null)],
-    ['amount', c => (c.recorded.amount ?? null) !== (c.retry.amount ?? null)],
+    ['the p', c => c.recorded.p.join() !== c.retry.p.join() && [...c.recorded.p].sort().join() !== [...c.retry.p].sort().join()],
+    ['the order of the p', c => c.recorded.p.join() !== c.retry.p.join() && [...c.recorded.p].sort().join() === [...c.retry.p].sort().join()],
+    ['the amounts', c => c.recorded.amount.join() !== c.retry.amount.join() && c.recorded.p.join() === c.retry.p.join()],
     ['the input set', c => [...c.recorded.k1].sort().join() !== [...c.retry.k1].sort().join()]
   ]) {
-    assert(
-      refusals.some(differs),
-      `no double-spend case turns on ${what} alone being different`
-    )
+    assert(refusals.some(differs), `no refused case turns on ${what} alone being different`)
   }
-  assert(
-    refusals.some(c => c.recorded.p2 !== undefined && c.retry.p2 === undefined),
-    'nothing states that an absent p2 is not the same as a present one'
-  )
+  for (const outcome of ['replay', 'a new melt', 'pending', 'already in use']) {
+    assert(retried.melts.some(c => c.outcome === outcome), `no melt case is answered ${outcome}`)
+  }
 })
 
 // ---- naming the note you are buying ----
@@ -647,10 +641,7 @@ check('the settlement table pins its own precedence', () => {
 const fees = load('fees.json')
 const proportional = (g, ppm) =>
   Math.floor(g / 1e6) * ppm + Math.floor(((g % 1e6) * ppm) / 1e6)
-const applyFee = (g, f) => {
-  const net = g - f.baseFeeMsat - proportional(g, f.feePpm)
-  return net <= 0 ? 0 : Math.floor(net / 1000) * 1000
-}
+const applyFee = (g, f) => g - f.baseFeeMsat - proportional(g, f.feePpm)
 const grossUp = (net, f) => {
   if (net <= 0) return 0
   let hi = net + f.baseFeeMsat
@@ -664,25 +655,24 @@ const grossUp = (net, f) => {
   return lo
 }
 
-// The grader reads Mint fees with its own parser; it must read every case
-// exactly as the vectors say a WALLET does.
-check("the grader's Mint fees parser reads every parse case as fees.json says", () => {
+// The grader reads lnurlcash.fees with its own parser; it must read every
+// case exactly as the vectors say a WALLET does.
+check("the grader's fees reader reads every parse case as fees.json says", () => {
   for (const c of fees.parse) {
-    const got = readFeeAdvertisement(c.metadata)
+    const got = readFees({lnurlcash: c.lnurlcash})
     assert(
-      JSON.stringify(got.fee) === JSON.stringify(c.expect),
-      `${c.metadata}: expected ${JSON.stringify(c.expect)}, the grader reads ${JSON.stringify(got.fee)}`
+      JSON.stringify(got) === JSON.stringify(c.expect),
+      `${JSON.stringify(c.lnurlcash)}: expected ${JSON.stringify(c.expect)}, the grader reads ${JSON.stringify(got)}`
     )
-    assert(got.unknown === Boolean(c.unknown), `${c.metadata}: unknown is ${got.unknown}`)
   }
 })
 
-check('every apply expectation follows from the formula', () => {
+check('every apply expectation follows from the formula, and the grader computes it the same', () => {
   for (const c of fees.apply) {
-    assert(
-      applyFee(c.grossMsat, c.fee) === c.expect,
-      `${c.grossMsat} with ${JSON.stringify(c.fee)}: expected ${c.expect}, formula gives ${applyFee(c.grossMsat, c.fee)}`
-    )
+    const credit = applyFee(c.grossMsat, c.fee)
+    if (c.error) assert(c.error === 'insufficient value' && credit < 1000, `${c.grossMsat}: credits ${credit}, no reason to refuse`)
+    else assert(credit === c.expect && credit >= 1000, `${c.grossMsat} with ${JSON.stringify(c.fee)}: expected ${c.expect}, formula gives ${credit}`)
+    assert(graderApplyMintFee(c.grossMsat, c.fee) === credit, `${c.grossMsat}: the grader computes ${graderApplyMintFee(c.grossMsat, c.fee)}`)
   }
 })
 
@@ -690,8 +680,7 @@ check('every gross-up expectation is the true minimum', () => {
   for (const c of fees.grossUp) {
     assert(grossUp(c.netMsat, c.fee) === c.expect, `${c.netMsat}: expected ${c.expect}`)
     if (c.netMsat > 0) {
-      assert(applyFee(c.expect, c.fee) >= c.netMsat, `${c.netMsat}: does not net back`)
-      if (c.netMsat % 1000 === 0) assert(applyFee(c.expect, c.fee) === c.netMsat, `${c.netMsat}: overshoots a whole-sat net`)
+      assert(applyFee(c.expect, c.fee) === c.netMsat, `${c.netMsat}: does not credit exactly the net`)
       assert(applyFee(c.expect - 1, c.fee) < c.netMsat, `${c.netMsat}: not minimal`)
     }
   }
@@ -701,8 +690,7 @@ check('the gross-up round trip holds for every listed fee and amount', () => {
   for (const fee of fees.grossUpRoundTrip.fees) {
     for (const net of fees.grossUpRoundTrip.netAmountsMsat) {
       const gross = grossUp(net, fee)
-      assert(applyFee(gross, fee) >= net, `${net} with ${JSON.stringify(fee)}: nets ${applyFee(gross, fee)}`)
-      if (net % 1000 === 0) assert(applyFee(gross, fee) === net, `${net} with ${JSON.stringify(fee)}: overshoots to ${applyFee(gross, fee)}`)
+      assert(applyFee(gross, fee) === net, `${net} with ${JSON.stringify(fee)}: credits ${applyFee(gross, fee)}`)
       assert(applyFee(gross - 1, fee) < net, `${net} with ${JSON.stringify(fee)}: not minimal`)
     }
   }
@@ -722,32 +710,27 @@ check('the overflow case really does exceed a naive 64-bit multiply', () => {
 const callbacks = load('callbacks.json')
 check('every callback case is consistent with its declared parameters', () => {
   for (const c of callbacks.cases) {
-    const query = c.expectQuery
-    const k1s = query.filter(([k]) => k === 'k1').map(([, v]) => v)
-    assert(
-      JSON.stringify(k1s) === JSON.stringify(c.params.k1),
-      `${c.name}: k1 list does not match`
-    )
-    if (c.params.p1) {
-      assert(query.some(([k, v]) => k === 'p1' && v === c.params.p1), `${c.name}: p1 missing`)
+    if (c.op === 'melt') {
+      assert(c.method === 'GET', `${c.name}: a melt is a GET`)
+      const k1s = c.expectQuery.filter(([k]) => k === 'k1').map(([, v]) => v)
+      assert(JSON.stringify(k1s) === JSON.stringify(c.params.k1) && k1s.length === 1, `${c.name}: a melt names exactly one k1`)
+      assert(c.expectQuery.some(([k, v]) => k === 'pr' && v === c.params.pr), `${c.name}: pr missing`)
+      assert(!c.expectQuery.some(([k]) => k === 'amount' || k === 'p'), `${c.name}: a melt carries an amount or p`)
+      continue
     }
-    if (c.params.p2) {
-      assert(query.some(([k, v]) => k === 'p2' && v === c.params.p2), `${c.name}: p2 missing`)
-    }
-    if (c.params.amountMsat !== undefined) {
-      assert(
-        query.some(([k, v]) => k === 'amount' && v === String(c.params.amountMsat)),
-        `${c.name}: amount missing`
-      )
-    }
-    if (c.params.pr) {
-      assert(query.some(([k, v]) => k === 'pr' && v === c.params.pr), `${c.name}: pr missing`)
-      assert(k1s.length === 1, `${c.name}: a melt names more than one k1`)
-      assert(
-        !query.some(([k]) => k === 'amount'),
-        `${c.name}: a melt carries an amount`
-      )
-    }
+    assert(c.method === 'POST', `${c.name}: a swap is a POST`)
+    const body = c.expectBody
+    const values = key => body.filter(([k]) => k === key).map(([, v]) => v)
+    assert(JSON.stringify(values('k1')) === JSON.stringify(c.params.k1), `${c.name}: k1 list does not match`)
+    assert(JSON.stringify(values('p')) === JSON.stringify(c.params.p), `${c.name}: p list does not match`)
+    assert(JSON.stringify(values('amount')) === JSON.stringify(c.params.amountsMsat.map(String)), `${c.name}: amounts do not match`)
+    assert(c.params.amountsMsat.length === c.params.p.length - 1, `${c.name}: not one fewer amount than p`)
+    assert(!values('pr').length, `${c.name}: a swap carries pr`)
+    const qs = c.params.p.map(decodeNoteRef)
+    assert(qs.every(Boolean) && new Set(qs).size === qs.length, `${c.name}: its p are not distinct notes`)
+    const kind = c.params.p.length === c.params.k1.length ? 'rotate' : c.params.p.length < c.params.k1.length ? 'merge' : 'split'
+    assert(kind === c.op, `${c.name}: ${c.params.k1.length} k1 and ${c.params.p.length} p is a ${kind}, not a ${c.op}`)
+    if (c.expectQuery) assert(!c.expectQuery.some(([k]) => ['k1', 'p', 'amount'].includes(k)), `${c.name}: a swap's parameters travel in the body`)
   }
 })
 
@@ -780,6 +763,11 @@ check('every response case declares a known outcome', () => {
 check('every response case names the call it is driven through', () => {
   const ops = ['mutation', 'split', 'melt']
   for (const c of responses.cases) {
+    if (c.expect === 'ok' && c.op !== 'melt') {
+      assert(Array.isArray(c.body.c) && JSON.stringify(c.body.c) === JSON.stringify(c.certificates), `${c.name}: an ok swap carries its certificates in c, an array`)
+    }
+  }
+  for (const c of responses.cases) {
     assert(ops.includes(c.op), `${c.name}: op must be one of ${ops.join(', ')}`)
   }
   assert(
@@ -791,15 +779,14 @@ check('every response case names the call it is driven through', () => {
 // The signature is what makes a note checkable by whoever receives it, so
 // the vectors have to state it as a requirement rather than leave it as one
 // accepted shape among several.
-check('every accepted withdrawRequest publishes a mintPubkey', () => {
+check('every accepted withdrawRequest publishes lnurlcash.mintPubkey, fees and payLink', () => {
   const withdrawInfo = load('withdraw-info.json')
   for (const c of withdrawInfo.accepted) {
-    assert(
-      typeof c.body.mintPubkey === 'string',
-      `${c.name}: an accepted withdrawRequest must carry mintPubkey`
-    )
+    assert(typeof c.body.lnurlcash?.mintPubkey === 'string', `${c.name}: an accepted withdrawRequest must carry lnurlcash.mintPubkey`)
+    assert(readFees(c.body), `${c.name}: an accepted withdrawRequest must carry valid lnurlcash.fees`)
+    assert(typeof c.body.payLink === 'string', `${c.name}: an accepted withdrawRequest must carry payLink`)
   }
-  for (const name of ['no mintPubkey', 'mintPubkey that is not a compressed secp256k1 key']) {
+  for (const name of ['no mintPubkey', 'mintPubkey that is not a compressed secp256k1 key', 'no lnurlcash object', 'no fees', 'no payLink']) {
     assert(
       withdrawInfo.rejected.some(c => c.name === name),
       `no rejected case covers "${name}"`
@@ -838,26 +825,34 @@ check('pay-request.json covers both legal withdrawLink spellings', () => {
   const links = pay.accepted.map(c => c.withdrawLink).filter(Boolean)
   assert(links.some(l => /^lnurlw:\/\//.test(l)), 'no lnurlw:// withdrawLink case')
   assert(links.some(l => /^https:\/\//.test(l)), 'no plain https:// withdrawLink case')
+  for (const c of pay.accepted) {
+    assert((c.body.lnurlcash?.withdrawLink ?? null) === c.withdrawLink, `${c.name}: withdrawLink is not lnurlcash.withdrawLink`)
+    assert(JSON.stringify(readFees(c.body)) === JSON.stringify(c.mintFee), `${c.name}: the grader reads fees ${JSON.stringify(readFees(c.body))}`)
+  }
 })
 
-check('every minting payRequest requires a 64-character hash comment', () => {
+check('a mint payRequest is lnurlcash plus a commentAllowed of at least 64', () => {
   const pay = load('pay-request.json')
-  const minting = pay.accepted.filter(c => c.withdrawLink)
-  assert(minting.length > 0, 'no accepted minting payRequest')
-  for (const c of minting) {
-    assert(c.body.commentAllowed === 64, `${c.name}: body does not advertise commentAllowed 64`)
-    assert(c.commentAllowed === 64, `${c.name}: parsed expectation is not commentAllowed 64`)
+  for (const c of pay.accepted) {
+    const isMint = c.body.lnurlcash !== undefined && c.body.commentAllowed >= 64
+    assert(isMint === c.mintPayRequest, `${c.name}: mintPayRequest is ${c.mintPayRequest}`)
+    if (isMint) assert(c.commentAllowed === c.body.commentAllowed && typeof c.body.lnurlcash.mintPubkey === 'string', `${c.name}: expectation`)
   }
-  assert(
-    pay.rejected.some(c => c.body.withdrawLink && c.body.commentAllowed === undefined),
-    'no rejected minting payRequest omits commentAllowed'
-  )
-  const accepted = pay.mintCallback.accepted.find(c => c.result === 'invoice')
-  assert(/^[0-9a-f]{64}$/.test(accepted.comment), 'accepted mint comment is not 64 lowercase hex')
-  assert(accepted.noteId === accepted.comment, 'accepted mint does not land at the committed hash')
-  assert(accepted.paymentPreimageIsBearerK1 === false, 'payment preimage still opens the minted note')
+  assert(pay.accepted.some(c => !c.mintPayRequest && c.body.lnurlcash), 'no Lightning Address case: lnurlcash without commentAllowed')
+  const named = pay.mintCallback.accepted.filter(c => c.result === 'invoice')
+  assert(named.some(c => /^[0-9a-f]{64}$/.test(c.comment)) && named.some(c => /^cp1/.test(c.comment)), 'the accepted mints do not name a note both by hex h and by cp1')
+  for (const c of named) assert(decodeNoteRef(c.comment), `${c.name}: the comment names no note`)
+  for (const c of named.filter(c => c.noteId)) assert(c.noteId === c.comment, `${c.name}: does not land at the committed hash`)
+  for (const c of named) assert(c.paymentPreimageIsBearerK1 === false, `${c.name}: payment preimage still opens the minted note`)
   for (const c of pay.mintCallback.rejected) {
     assert(c.result === 'error-before-invoice', `${c.name}: rejection happens after invoicing`)
+  }
+  for (const reason of ['already in use', 'pending', 'insufficient value']) {
+    assert(pay.mintCallback.rejected.some(c => c.reason === reason), `no mint request refused as "${reason}"`)
+  }
+  const fee = readFees({lnurlcash: {fees: pay.invoice.fees}})
+  for (const c of pay.invoice.accepted) {
+    assert(c.body.lnurlcash.credit === c.credit && c.credit >= graderApplyMintFee(c.requestedMsat, fee), `${c.name}: credit ${c.credit} below the fees`)
   }
 })
 
@@ -1037,8 +1032,15 @@ const AMOUNT_MSAT_PER_UNIT = {'': 100_000_000_000, m: 100_000_000, u: 100_000, n
 const decodeAmountSuffix = suffix => {
   const match = suffix.match(/^(\d+)([munp])?$/)
   if (!match) return null
+  if (/^0[0-9]/.test(match[1])) return null
   const amount = Number(match[1]) * AMOUNT_MSAT_PER_UNIT[match[2] ?? '']
-  return Number.isSafeInteger(amount) ? amount : null
+  // a positive whole number of millisatoshis (luds fda194d)
+  return Number.isSafeInteger(amount) && amount > 0 ? amount : null
+}
+// BIP-340's tagged hash, written again here.
+const tagged = (tag, message) => {
+  const t = sha256(utf8ToBytes(tag))
+  return sha256(cat(t, t, utf8ToBytes(message)))
 }
 // A cs1 since luds fd80cdd: r || s || recovery-id || u32 t, 69 bytes.
 const decodeCertificate = value => {
@@ -1221,12 +1223,11 @@ check("part2: every address proof is by the share's own key, over action, domain
   for (const p of part2.addressProofs) {
     const label = `${p.action} ${p.username}@${p.domain}${p.role ? ` (${p.role})` : ''}`
     const expected =
-      p.action === 'unregister'
-        ? `LNURLcash:unregister:${p.domain}:${p.username.toLowerCase()}`
-        : `LNURLcash:${p.action}:${p.domain}:${p.username.toLowerCase()}:${p.cx1}`
+      p.action === 'unregister' ? `${p.domain}:${p.username.toLowerCase()}` : `${p.domain}:${p.username.toLowerCase()}:${p.cx1}`
     assert(['register', 'update', 'unregister'].includes(p.action), `${label}: action`)
+    assert(p.tag === `LNURLcash/${p.action}`, `${label}: tag`)
     assert(p.message === expected, `${label}: message`)
-    assert(bytesToHex(sha256(utf8ToBytes(p.message))) === p.digest, `${label}: digest`)
+    assert(bytesToHex(tagged(p.tag, p.message)) === p.digest, `${label}: digest`)
     const signer = share(p.signerCx1)
     assert(signer, `${label}: signerCx1 names no share`)
     assert(p.signerPubkey === signer.sharePubkey.slice(2), `${label}: signerPubkey is not x(P)`)
@@ -1235,11 +1236,9 @@ check("part2: every address proof is by the share's own key, over action, domain
       bytesToHex(schnorr.sign(hexToBytes(p.digest), hexToBytes(signer.sharePrivateKey), new Uint8Array(32))) === p.signature,
       `${label}: not the zero-aux signature by the share key`
     )
-    if (p.action !== 'unregister') {
-      // the superseded message without the cx1 must not verify
-      const old = sha256(utf8ToBytes(`LNURLcash:${p.action}:${p.domain}:${p.username.toLowerCase()}`))
-      assert(!schnorr.verify(hexToBytes(p.signature), old, hexToBytes(p.signerPubkey)), `${label}: verifies without the cx1`)
-    }
+    // the superseded sha256 of LNURLcash:<action>:<message> must not verify
+    const old = sha256(utf8ToBytes(`LNURLcash:${p.action}:${p.message}`))
+    assert(!schnorr.verify(hexToBytes(p.signature), old, hexToBytes(p.signerPubkey)), `${label}: verifies over the message before luds 139c239`)
   }
   const proofs = part2.addressProofs
   const by = (action, username, domain, role) =>
@@ -1251,7 +1250,6 @@ check("part2: every address proof is by the share's own key, over action, domain
   assert(update.signerCx1 === register.cx1 && update.cx1 === newsig.cx1 && newsig.signerCx1 === newsig.cx1, 'the update is not by the key on file to the new cx1')
   assert(register.signature !== by('register', 'bob', 'mint.example').signature, 'username separation')
   assert(register.signature !== by('register', 'alice', 'moneyer.dev').signature, 'domain separation')
-  assert(register.signature === by('register', 'Alice', 'mint.example').signature, 'the username is not lowercased before signing')
 })
 
 check('part2: the legacy schemes recompute and match no LUD-26 key', () => {
@@ -1534,119 +1532,8 @@ check('spec-vectors: lud25 domains are the withdrawLink host, lowercased, A-labe
   }
 })
 
-check('spec-vectors: lud25 fees follow from the formula, and the grader parses them the same', () => {
-  const f = LUDS_25.fees
-  for (const c of f.parse) {
-    const got = readFeeAdvertisement(JSON.stringify([['text/plain', c.text_plain]]))
-    const read = got.unknown ? null : {base_fee_msat: got.fee?.baseFeeMsat ?? 0, fee_ppm: got.fee?.feePpm ?? 0}
-    assert(JSON.stringify(read) === JSON.stringify(c.expect), `${c.text_plain}: the grader reads ${JSON.stringify(read)}`)
-  }
-  for (const c of f.mint) {
-    const credit = applyFee(c.amount_msat, {baseFeeMsat: c.base_fee_msat, feePpm: c.fee_ppm})
-    assert(credit === c.credited_msat && credit % 1000 === 0, `mint ${c.amount_msat}: ${credit}`)
-  }
-  for (const c of f.split) {
-    assert(c.base_fee_msat % 1000 === 0, 'split: base fee not whole sats')
-    if (c.error) {
-      assert(c.amount_msat % 1000 !== 0 || c.value_in_msat - c.amount_msat - c.base_fee_msat <= 0, `split ${c.amount_msat}: no reason to refuse`)
-      if (c.error === 'insufficient value') assert(c.value_in_msat - c.amount_msat - c.base_fee_msat <= 0, `split ${c.amount_msat}: is coverable`)
-    } else {
-      assert(c.amount_msat % 1000 === 0 && c.p1_msat === c.amount_msat, `split ${c.amount_msat}: p1`)
-      assert(c.p2_msat === c.value_in_msat - c.amount_msat - c.base_fee_msat, `split ${c.amount_msat}: p2`)
-    }
-  }
-  for (const c of f.merge) {
-    const sum = c.values_in_msat.reduce((a, b) => a + b, 0)
-    assert(c.value_out_msat === sum + (c.values_in_msat.length - 1) * c.base_fee_msat, 'merge: value_out = value_in + (#in - #out) * base')
-  }
-})
-
-check('spec-vectors: lud25 transcripts hold together: every certificate, spend, value and reason', () => {
-  const v = LUDS_25
-  const domain = v.certificates.domain
-  const mintX = v.certificates.mintPubkey.slice(2)
-  const steps = v.transcripts.steps
-  assert(steps.every(s => (s.request && s.response) || (s.event && !s.request)), 'a step is neither a request nor an event')
-  const certificateOk = (cs1, qHex, value) => {
-    const d = decodeCertificate(cs1)
-    return d && d.amountMsat === value && bytesToHex(recoverX(d.signature, lsmDigest(`LNURLcash:${domain}:${value}:${qHex}:${d.t}`))) === mintX
-  }
-  const outstanding = new Map()
-  const burned = new Set()
-  const pending = new Set()
-  const fixed = ['unknown note', 'already in use', 'pending']
-  for (const [i, step] of steps.entries()) {
-    if (step.event) {
-      for (const q of pending) burned.add(q)
-      pending.clear()
-      continue
-    }
-    const label = `step ${i}`
-    const r = step.response
-    if (r.status === 'ERROR') assert(fixed.includes(r.reason), `${label}: ${r.reason} is not a fixed reason`)
-    const url = step.request.startsWith('GET http') ? new URL(step.request.slice(4)) : null
-    if (!url) continue
-    const k1s = url.searchParams.getAll('k1')
-    const qs = k1s.map(k1 => {
-      const d = decodeSpend(k1)
-      assert(d, `${label}: ${k1} is no spend`)
-      if (d.kind === 'key') assert(schnorr.verify(d.signature, keyPathSighash(d.outputKey, domain), d.outputKey), `${label}: a ck1 that does not verify`)
-      return bytesToHex(d.outputKey)
-    })
-    if (r.tag === 'withdrawRequest') {
-      const q = qs[0]
-      const gone = burned.has(q) || pending.has(q)
-      if (!outstanding.has(q) && !gone) outstanding.set(q, r.maxWithdrawable)
-      const value = gone ? 0 : outstanding.get(q)
-      assert(r.minWithdrawable === value && r.maxWithdrawable === value, `${label}: worth ${value}`)
-      assert(gone ? r.c === undefined : certificateOk(r.c, q, value), `${label}: certificate`)
-      assert(r.payLink && r.mintPubkey === v.certificates.mintPubkey, `${label}: payLink and mintPubkey`)
-      continue
-    }
-    if (r.tag === 'payRequest') {
-      assert(r.mintPubkey === v.certificates.mintPubkey && r.commentAllowed >= 64, `${label}: mint payRequest`)
-      continue
-    }
-    if (url.searchParams.has('p')) {
-      assert(r.reason === 'unknown note', `${label}: an uncredited p`)
-      continue
-    }
-    if (r.status === 'ERROR') {
-      if (r.reason === 'pending') assert(qs.some(q => pending.has(q)), `${label}: pending, but nothing is`)
-      if (r.reason === 'already in use') assert(qs.some(q => burned.has(q)), `${label}: already in use, but nothing is burned`)
-      continue
-    }
-    if (url.searchParams.has('pr')) {
-      assert(r.verify === '<verify>', `${label}: a melt without its verify`)
-      if (!burned.has(qs[0])) pending.add(qs[0])
-      outstanding.delete(qs[0])
-      continue
-    }
-    // a rotate, split or merge: its outputs and their certificates; a retry changes nothing
-    const p1 = decodeNoteRef(url.searchParams.get('p1'))
-    const p2 = url.searchParams.has('p2') ? decodeNoteRef(url.searchParams.get('p2')) : null
-    if (qs.every(q => burned.has(q))) {
-      assert(certificateOk(r.c, p1, outstanding.get(p1)), `${label}: the retry does not re-certify p1`)
-      continue
-    }
-    const valueIn = qs.reduce((sum, q) => sum + outstanding.get(q), 0)
-    const base = 1000
-    const amount = url.searchParams.has('amount') ? Number(url.searchParams.get('amount')) : null
-    const out1 = amount ?? valueIn + (qs.length - 1) * base
-    assert(certificateOk(r.c, p1, out1), `${label}: p1 worth ${out1}`)
-    outstanding.set(p1, out1)
-    if (p2) {
-      const out2 = valueIn - amount - base
-      assert(certificateOk(r.c2, p2, out2), `${label}: p2 worth ${out2}`)
-      outstanding.set(p2, out2)
-    }
-    for (const q of qs) {
-      outstanding.delete(q)
-      burned.add(q)
-    }
-  }
-  assert(burned.size >= 4 && pending.size === 0, 'the transcript does not end with every spent note burned')
-})
+// The lud25 fees and transcripts, and lud26's registration, transcript and
+// refused proofs, are checked at the end of this file.
 
 check('spec-vectors: lud26 descriptors carry each chain and share, with a BIP-380 checksum', () => {
   const INPUT = "0123456789()[],'/*abcdefgh@:$%{}IJKLMNOPQRSTUVWXYZ&+-.;<=>?!^_|~ijklmnopqrstuvwxyzABCDEFGH`#\"\\ "
@@ -1708,54 +1595,6 @@ check('spec-vectors: lud26 descriptors carry each chain and share, with a BIP-38
       }
     }
   }
-})
-
-check("spec-vectors: lud26 registration proofs verify under each share's x(P), bound to domain and cx1", () => {
-  const r = LUDS_26.registration
-  const shares = LUDS_26.derivation[1].accounts[0].shareable
-  const [old, renewed] = shares
-  assert(r.domain === LUDS_26.derivation[1].domain && r.cx1 === old.cx1 && r.new_cx1 === renewed.cx1, 'proofs name other shares')
-  const verify = (label, proof, message, share) => {
-    assert(proof.message === message, `${label}: message`)
-    assert(bytesToHex(sha256(utf8ToBytes(message))) === proof.digest, `${label}: digest`)
-    assert(schnorr.verify(hexToBytes(proof.sig), hexToBytes(proof.digest), hexToBytes(share.P).slice(1)), `${label}: does not verify`)
-    assert(bytesToHex(schnorr.sign(hexToBytes(proof.digest), hexToBytes(share.p), new Uint8Array(32))) === proof.sig, `${label}: not zero-aux`)
-  }
-  const at = `${r.domain}:${r.username}`
-  verify('register', r.register, `LNURLcash:register:${at}:${r.cx1}`, old)
-  verify('update sig', r.update.sig, `LNURLcash:update:${at}:${r.new_cx1}`, old)
-  verify('update newsig', r.update.newsig, `LNURLcash:register:${at}:${r.new_cx1}`, renewed)
-  verify('unregister', r.unregister, `LNURLcash:unregister:${at}`, renewed)
-})
-
-// The grader's own LUD-26 reading, held to luds' numbers: every share's cx1
-// and every registration proof, reproduced byte for byte with the zero
-// aux_rand 26-vectors.json signs with.
-check("the grader's cx1s and registration proofs are luds' own", () => {
-  for (const derivation of LUDS_26.derivation) {
-    for (const account of derivation.accounts) {
-      for (const share of account.shareable) {
-        assert(graderEncodeCx1(hexToBytes(share.chaincode), hexToBytes(share.P)) === share.cx1, `${share.path}: cx1`)
-        const decoded = graderDecodeCx1(share.cx1)
-        assert(decoded && bytesToHex(decoded.chainCode) === share.chaincode && bytesToHex(decoded.pubkey) === share.P, `${share.path}: cx1 decodes`)
-      }
-    }
-  }
-  const r = LUDS_26.registration
-  const [old, renewed] = LUDS_26.derivation[1].accounts[0].shareable
-  const zero = new Uint8Array(32)
-  for (const [label, proof, message, share] of [
-    ['register', r.register, registrationMessage('register', r.domain, r.username, r.cx1), old],
-    ['update sig', r.update.sig, registrationMessage('update', r.domain, r.username, r.new_cx1), old],
-    ['update newsig', r.update.newsig, registrationMessage('register', r.domain, r.username, r.new_cx1), renewed],
-    ['unregister', r.unregister, registrationMessage('unregister', r.domain, r.username), renewed]
-  ]) {
-    assert(message === proof.message, `${label}: message`)
-    assert(signRegistration(message, hexToBytes(share.p), zero) === proof.sig, `${label}: signature`)
-    assert(verifyRegistration(message, proof.sig, hexToBytes(share.P).slice(1)), `${label}: does not verify`)
-  }
-  assert(registrationMessage('register', 'Cash.Example.COM', 'Alice', r.cx1) === r.register.message, 'domain and username are lowercased')
-  assert(graderDecodeCx1(bech32m.encode('cx', bech32m.toWords(hexToBytes(old.chaincode + old.P.slice(2))), 200)) === null, 'the 64-byte pre-a6c4652 shape decodes as a cx1')
 })
 
 // ---- spends ----
@@ -1946,6 +1785,404 @@ check('spends: each short form names the same note as its long form', () => {
     assert(bytesToHex(decodeSpend(f.k1Slot.sameAs).outputKey) === f.Q, `${f.Q}: cw1`)
     assert(bearerSpend(hexToBytes(f.k1Slot.hex)) === f.k1Slot.sameAs, `${f.Q}: the preimage is not that cw1`)
   }
+})
+
+// ---- LUD-25's and LUD-26's own vectors: what changed since luds fd80cdd ----
+
+check("spec-vectors: lud25's cs1 amounts read as BOLT-11 reads them, positive whole msat or refused", () => {
+  const v = LUDS_25.certificates
+  for (const [hrp, msat] of Object.entries(v.hrp)) {
+    assert(decodeAmountSuffix(hrp.slice(2)) === msat, `${hrp}: read as ${decodeAmountSuffix(hrp.slice(2))}, luds says ${msat}`)
+  }
+  const first = v.cases[0]
+  const same = decodeCertificate(v.same_as_first)
+  assert(same && same.amountMsat === first.amount_msat && bytesToHex(same.signature) === first.signature && same.t === first.t, 'same_as_first is not the first certificate in p')
+  assert(v.same_as_first.startsWith('cs10000p1'), 'same_as_first is not written in p')
+  assert(decodeCertificate(v.refused) === null, 'the recovery-id 4 certificate decodes')
+  const raw = decode2('cs10n', v.refused, 69)
+  assert(raw && raw[64] === 4 && bytesToHex(raw.slice(0, 64)) === first.signature.slice(0, 128), 'refused is not the first certificate with recovery-id 4')
+})
+
+check("spec-vectors: lud25's bearer claims get SERVICE's verdict from an independent reading of the clock rules", () => {
+  const v = LUDS_25.bearer_note
+  const credited = 1799999000
+  for (const c of v.claims) {
+    const d = decodeSpend(c.cw1)
+    assert(d && bytesToHex(d.outputKey) === v.Q && d.locktime === c.locktime && d.sequence === c.sequence, `${c.cw1.slice(0, 20)}: not the bearer note's spend at its claim`)
+    assert(bytesToHex(d.witness[0]) === v.preimage && bytesToHex(d.script) === v.leaf, 'another witness or leaf')
+    const verdicts = typeof c.expect === 'string' ? {[LUDS_25.timelock_note.T]: c.expect} : c.expect
+    for (const [clock, verdict] of Object.entries(verdicts)) {
+      const ok = judgeTime({locktime: c.locktime, sequence: c.sequence, now: Number(clock), lockedAt: credited}) === 'accept'
+      assert(verdict === (ok ? 'accepted' : 'refused'), `${c.locktime}/${c.sequence} at ${clock}: ${verdict}`)
+    }
+  }
+})
+
+check("spec-vectors: lud25's script tree recomputes, and each leaf gets SERVICE's verdict from the leaf rules", () => {
+  const v = LUDS_25.script_tree
+  const leafHashes = {}
+  for (const sp of v.spends) {
+    const version = parseInt(sp.leaf_version, 16)
+    const script = hexToBytes(sp.script)
+    leafHashes[sp.leaf] = bytesToHex(tapLeafHash(script, version))
+    assert(leafHashes[sp.leaf] === v.tapleaf_hashes[sp.leaf], `${sp.leaf}: tapleaf hash`)
+    const cb = hexToBytes(sp.control_block)
+    assert((cb[0] & 0xfe) === version && bytesToHex(cb.slice(1, 33)) === bytesToHex(NUMS_H), `${sp.leaf}: control block head`)
+    assert(bytesToHex(outputKeyOf(script, cb)) === v.Q, `${sp.leaf}: opens another Q`)
+    const d = decodeSpend(sp.cw1)
+    assert(d && bytesToHex(d.outputKey) === v.Q && bytesToHex(d.controlBlock) === sp.control_block && d.witness.map(bytesToHex).join() === sp.witness.join(), `${sp.leaf}: cw1`)
+    const policy = judgeLeaf(version, script).verdict === 'allowed' ? 'accepted' : 'refused'
+    assert(policy === sp.expect, `${sp.leaf}: SERVICE's leaf rules say ${policy}, luds says ${sp.expect}`)
+    assert(sp.consensus === 'accepted', `${sp.leaf}: consensus`)
+  }
+  const h = v.tapleaf_hashes
+  const root = tapBranchHash(hexToBytes(h.hashlock), tapBranchHash(hexToBytes(h.op_success), tapBranchHash(hexToBytes(h.leaf_version), hexToBytes(h.pubkey_type))))
+  assert(bytesToHex(root) === v.merkle_root, 'merkle root')
+  const tweaked = taprootTweak(NUMS_H, root)
+  assert(tweaked.tweak.toString(16).padStart(64, '0') === v.tweak && bytesToHex(tweaked.outputKey) === v.Q, 'tweak and Q')
+  assert(encodeCp1(hexToBytes(v.Q)) === v.cp1, 'cp1')
+  // the hashlock leaf is bearer-shaped but not the bearer note of its h
+  const hashlock = v.spends.find(sp => sp.leaf === 'hashlock')
+  const hHex = hashlock.script.slice(4, 68)
+  assert(bytesToHex(sha256(hexToBytes(hashlock.witness[0]))) === hHex && hHex.includes('50'), "the hashlock's h is not sha256 of its witness, or carries no 0x50")
+  assert(decodeNoteRef(hHex) !== v.Q, 'the hashlock leaf is the bearer note of its h')
+})
+
+check('spec-vectors: lud25 fees follow from the formula, and the grader computes them the same', () => {
+  const f = LUDS_25.fees
+  for (const c of f.mint) {
+    const credit = Number(BigInt(c.amount_msat) - BigInt(c.base_msat) - (BigInt(c.amount_msat) * BigInt(c.ppm)) / 1_000_000n)
+    assert(graderApplyMintFee(c.amount_msat, {baseFeeMsat: c.base_msat, feePpm: c.ppm}) === credit, `mint ${c.amount_msat}: the grader computes another credit`)
+    if (c.error) assert(c.error === 'insufficient value' && credit < 1000, `mint ${c.amount_msat}: credits ${credit}, no reason to refuse`)
+    else assert(credit === c.credited_msat && credit >= 1000, `mint ${c.amount_msat}: ${credit}, luds says ${c.credited_msat}`)
+  }
+  assert(f.mint.some(c => c.credited_msat % 1000 !== 0), 'no credit in whole millisatoshis')
+  for (const c of f.swap) {
+    const rest = c.values_in_msat.reduce((a, b) => a + b, 0) - c.amounts_msat.reduce((a, b) => a + b, 0)
+    if (c.error) assert(c.error === 'insufficient value' && rest < 1000, `swap ${JSON.stringify(c.amounts_msat)}: rest ${rest}, no reason to refuse`)
+    else assert(JSON.stringify(c.values_out_msat) === JSON.stringify([...c.amounts_msat, rest]), `swap ${JSON.stringify(c.amounts_msat)}: outputs`)
+  }
+})
+
+// A request line of a transcript: method, URL and its form body.
+const stepRequest = step => {
+  const method = step.request.split(' ', 1)[0]
+  const target = step.request.slice(method.length + 1)
+  const url = target.startsWith('http') ? new URL(target) : null
+  return {method, target, url, form: new URLSearchParams(step.body ?? '')}
+}
+
+check('spec-vectors: lud25 transcripts hold together: every note state, value, certificate and reason', () => {
+  const v = LUDS_25
+  const domain = v.certificates.domain
+  const mintX = v.certificates.mintPubkey.slice(2)
+  const steps = v.transcripts.steps
+  const fees = {baseFeeMsat: 1000, feePpm: 0}
+  const certOk = (cs1, qHex, value) => {
+    const d = decodeCertificate(cs1)
+    return d && d.amountMsat === value && bytesToHex(recoverX(d.signature, lsmDigest(`LNURLcash:${domain}:${value}:${qHex}:${d.t}`))) === mintX
+  }
+  // Q -> {state: outstanding | pending | burned, value, via?: 'mint' | 'melt'}
+  const notes = new Map()
+  const mintInvoices = new Map() // Q -> amount
+  const swaps = new Map() // identity -> c
+  const melts = new Map() // Q -> verify placeholder
+  let melting = null
+  const fixed = ['unknown note', 'already in use', 'pending', '<reason>']
+  const qOfSpend = (label, k1) => {
+    const d = decodeSpend(k1)
+    assert(d, `${label}: ${k1.slice(0, 16)} is no spend`)
+    if (d.kind === 'key') assert(schnorr.verify(d.signature, keyPathSighash(d.outputKey, domain), d.outputKey), `${label}: a ck1 that does not verify`)
+    return bytesToHex(d.outputKey)
+  }
+  const stateOf = q => notes.get(q)?.state ?? 'unknown'
+  for (const [i, step] of steps.entries()) {
+    const label = `step ${i}`
+    if (step.event) {
+      if (step.event === '<mint pr> is paid') {
+        for (const [q] of mintInvoices) notes.set(q, {state: 'outstanding', value: notes.get(q).value})
+        mintInvoices.clear()
+      } else if (step.event === 'the payment fails') {
+        notes.get(melting).state = 'outstanding'
+        melts.delete(melting)
+      } else if (step.event === 'the payment settles') {
+        notes.get(melting).state = 'burned'
+      } else throw new Error(`${label}: an event the check does not know: ${step.event}`)
+      continue
+    }
+    const r = step.response
+    if (r.status === 'ERROR') assert(fixed.includes(r.reason), `${label}: ${r.reason} is not a fixed reason`)
+    const {method, target, url, form} = stepRequest(step)
+    if (target === '<verify>' || target === '<verify 2>') {
+      const q = [...melts].find(([, placeholder]) => placeholder === target)?.[0]
+      if (!q) assert(r.status === 'ERROR', `${label}: ${target} of a failed melt answers an error`)
+      else if (stateOf(q) === 'pending') assert(r.settled === false && r.preimage === null && r.pr === '<pr>', `${label}: in flight`)
+      else assert(r.settled === true && r.preimage === '<preimage>' && r.pr === '<pr>', `${label}: settled`)
+      continue
+    }
+    if (r.tag === 'payRequest') {
+      assert(r.commentAllowed >= 64 && r.lnurlcash.mintPubkey === v.certificates.mintPubkey, `${label}: mint payRequest`)
+      assert(JSON.stringify(r.lnurlcash.fees) === '{"base_msat":1000,"ppm":0}' && spendDomainOf(r.lnurlcash.withdrawLink) === domain, `${label}: fees and withdrawLink`)
+      continue
+    }
+    if (url.pathname === '/lnurlp/mint/cb') {
+      const q = decodeNoteRef(url.searchParams.get('comment'))
+      const amount = Number(url.searchParams.get('amount'))
+      assert(q, `${label}: the comment names no note`)
+      if (r.pr) {
+        const credit = graderApplyMintFee(amount, fees)
+        assert(r.lnurlcash.credit === credit && r.pr === '<mint pr>' && Array.isArray(r.routes), `${label}: quotes ${r.lnurlcash.credit}, the fees give ${credit}`)
+        if (mintInvoices.has(q)) assert(mintInvoices.get(q) === amount, `${label}: a second invoice for a pending Q`)
+        else assert(stateOf(q) === 'unknown', `${label}: an invoice naming a used Q`)
+        mintInvoices.set(q, amount)
+        notes.set(q, {state: 'pending', value: credit})
+      } else if (r.reason === 'pending') assert(stateOf(q) === 'pending' && mintInvoices.get(q) !== amount, `${label}: pending, but it is no other request for a pending Q`)
+      else assert(r.reason === 'already in use' && ['outstanding', 'burned'].includes(stateOf(q)), `${label}: already in use, but the Q is ${stateOf(q)}`)
+      continue
+    }
+    if (url.pathname === '/w') {
+      const byP = url.searchParams.has('p')
+      const q = byP ? decodeNoteRef(url.searchParams.get('p')) : qOfSpend(label, url.searchParams.get('k1'))
+      const state = stateOf(q)
+      if (state === 'unknown') {
+        assert(r.reason === 'unknown note', `${label}: an unknown Q answers "unknown note"`)
+        continue
+      }
+      const value = state === 'outstanding' ? notes.get(q).value : 0
+      assert(r.tag === 'withdrawRequest' && r.minWithdrawable === value && r.maxWithdrawable === value, `${label}: worth ${value}`)
+      assert(byP ? r.k1 === undefined : r.k1 === url.searchParams.get('k1'), `${label}: k1`)
+      assert(r.lnurlcash.mintPubkey === v.certificates.mintPubkey && JSON.stringify(r.lnurlcash.fees) === '{"base_msat":1000,"ppm":0}' && r.payLink, `${label}: lnurlcash and payLink`)
+      assert(value ? certOk(r.lnurlcash.c, q, value) : r.lnurlcash.c === undefined, `${label}: certificate`)
+      continue
+    }
+    assert(url.pathname === '/w/cb', `${label}: ${url.pathname}`)
+    const params = method === 'POST' ? form : url.searchParams
+    const k1s = params.getAll('k1')
+    const qs = k1s.map(k1 => qOfSpend(label, k1))
+    // a melt is a GET with pr, a swap a POST without; anything else is refused
+    if (method === 'GET' ? !params.has('pr') : params.has('pr')) {
+      assert(r.status === 'ERROR', `${label}: a ${method} ${params.has('pr') ? 'with' : 'without'} pr is refused`)
+      continue
+    }
+    if (method === 'GET') {
+      const q = qs[0]
+      if (r.status === 'OK') {
+        assert(/^<verify( 2)?>$/.test(r.verify), `${label}: a melt without its verify`)
+        if (melts.has(q)) assert(melts.get(q) === r.verify, `${label}: a retried melt gets another verify`)
+        else {
+          assert(stateOf(q) === 'outstanding' && ![...melts.values()].includes(r.verify), `${label}: a new melt reuses a verify, or melts a ${stateOf(q)} note`)
+          melts.set(q, r.verify)
+          notes.get(q).state = 'pending'
+          melting = q
+        }
+      }
+      continue
+    }
+    const ps = params.getAll('p').map(decodeNoteRef)
+    const amounts = params.getAll('amount').map(Number)
+    const malformed = ps.length === 0 || amounts.length !== ps.length - 1 || new Set(qs).size !== qs.length || new Set(ps).size !== ps.length
+    const identity = [[...qs].sort().join(), ps.join(), amounts.join()].join('|')
+    if (r.status === 'ERROR') {
+      if (r.reason === '<reason>') assert(malformed, `${label}: refused with any reason, but the swap is well-formed`)
+      if (r.reason === 'already in use') assert(qs.some(q => stateOf(q) === 'burned') || ps.some(q => ['outstanding', 'burned'].includes(stateOf(q))), `${label}: already in use, but nothing is used`)
+      if (r.reason === 'pending') assert(qs.some(q => stateOf(q) === 'pending') || ps.some(q => stateOf(q) === 'pending'), `${label}: pending, but nothing is`)
+      continue
+    }
+    assert(!malformed, `${label}: a malformed swap accepted`)
+    if (swaps.has(identity)) {
+      assert(JSON.stringify(r.c) === JSON.stringify(swaps.get(identity)), `${label}: a retry answers other certificates`)
+      continue
+    }
+    assert(qs.every(q => stateOf(q) === 'outstanding') && ps.every(q => stateOf(q) === 'unknown'), `${label}: a swap of used notes accepted`)
+    const valueIn = qs.reduce((sum, q) => sum + notes.get(q).value, 0)
+    const values = [...amounts, valueIn - amounts.reduce((a, b) => a + b, 0)]
+    assert(Array.isArray(r.c) && r.c.length === ps.length, `${label}: one certificate per p`)
+    ps.forEach((q, j) => assert(certOk(r.c[j], q, values[j]), `${label}: p ${j} worth ${values[j]}`))
+    for (const q of qs) notes.get(q).state = 'burned'
+    ps.forEach((q, j) => notes.set(q, {state: 'outstanding', value: values[j]}))
+    swaps.set(identity, r.c)
+  }
+  assert([...notes.values()].filter(n => n.state === 'burned').length >= 8, 'the transcript burns too little')
+  assert(stateOf(melting) === 'burned', 'the transcript does not end with its melt settled')
+})
+
+check("spec-vectors: lud26 registration proofs verify under each share's x(P), bound to domain and cx1", () => {
+  const r = LUDS_26.registration
+  const shares = LUDS_26.derivation[1].accounts[0].shareable
+  const [old, renewed] = shares
+  assert(r.domain === LUDS_26.derivation[1].domain && r.cx1 === old.cx1 && r.new_cx1 === renewed.cx1, 'proofs name other shares')
+  const verify = (label, proof, tag, message, share) => {
+    assert(proof.tag === tag && proof.message === message, `${label}: tag and message`)
+    assert(bytesToHex(tagged(tag, message)) === proof.digest, `${label}: digest`)
+    assert(schnorr.verify(hexToBytes(proof.sig), hexToBytes(proof.digest), hexToBytes(share.P).slice(1)), `${label}: does not verify`)
+    assert(bytesToHex(schnorr.sign(hexToBytes(proof.digest), hexToBytes(share.p), new Uint8Array(32))) === proof.sig, `${label}: not zero-aux`)
+  }
+  const at = `${r.domain}:${r.username}`
+  verify('register', r.register, 'LNURLcash/register', `${at}:${r.cx1}`, old)
+  verify('update sig', r.update.sig, 'LNURLcash/update', `${at}:${r.new_cx1}`, old)
+  verify('update newsig', r.update.newsig, 'LNURLcash/register', `${at}:${r.new_cx1}`, renewed)
+  verify('unregister', r.unregister, 'LNURLcash/unregister', at, renewed)
+
+  // The two refused registers, at derivation[0]'s domain.
+  const [eve0, eve1] = LUDS_26.derivation[0].accounts[0].shareable
+  const u = r.refused_username
+  assert(u.domain === LUDS_26.derivation[0].domain && u.cx1 === eve0.cx1 && u.error === true, 'refused_username names another share')
+  verify('refused_username', u, 'LNURLcash/register', `${u.domain}:${u.username}:${u.cx1}`, eve0)
+  assert(!/^[a-z0-9\-_.]+$/.test(u.username) && /^[a-z0-9\-_.]+$/.test(u.username.split('+')[0]), 'refused_username is not refused for its +label alone')
+  const g = r.refused_sig
+  assert(g.domain === LUDS_26.derivation[0].domain && g.cx1 === eve1.cx1 && g.error === true, 'refused_sig names another share')
+  assert(g.message === `${g.domain}:${g.username}:${g.cx1}` && bytesToHex(tagged(g.tag, g.message)) === g.digest, 'refused_sig: the message its SERVICE builds')
+  assert(g.signed_message === `${r.domain}:${g.username}:${g.cx1}` && bytesToHex(tagged(g.tag, g.signed_message)) === g.signed_digest, 'refused_sig: the message it signs')
+  const x = hexToBytes(eve1.P).slice(1)
+  assert(schnorr.verify(hexToBytes(g.sig), hexToBytes(g.signed_digest), x), 'refused_sig: does not verify for the other domain')
+  assert(!schnorr.verify(hexToBytes(g.sig), hexToBytes(g.digest), x), 'refused_sig: verifies for its own domain')
+})
+
+// The grader's own LUD-26 reading, held to luds' numbers: every share's cx1
+// and every registration proof, reproduced byte for byte with the zero
+// aux_rand 26-vectors.json signs with.
+check("the grader's cx1s and registration proofs are luds' own", () => {
+  for (const derivation of LUDS_26.derivation) {
+    for (const account of derivation.accounts) {
+      for (const share of account.shareable) {
+        assert(graderEncodeCx1(hexToBytes(share.chaincode), hexToBytes(share.P)) === share.cx1, `${share.path}: cx1`)
+        const decoded = graderDecodeCx1(share.cx1)
+        assert(decoded && bytesToHex(decoded.chainCode) === share.chaincode && bytesToHex(decoded.pubkey) === share.P, `${share.path}: cx1 decodes`)
+        for (const n of share.notes) assert(bytesToHex(graderShareNoteQ(decoded, n.i)) === n.Q, `${share.path}/${n.i}: the grader's share key`)
+      }
+    }
+  }
+  const r = LUDS_26.registration
+  const [old, renewed] = LUDS_26.derivation[1].accounts[0].shareable
+  const zero = new Uint8Array(32)
+  for (const [label, action, proof, message, share] of [
+    ['register', 'register', r.register, registrationMessage('register', r.domain, r.username, r.cx1), old],
+    ['update sig', 'update', r.update.sig, registrationMessage('update', r.domain, r.username, r.new_cx1), old],
+    ['update newsig', 'register', r.update.newsig, registrationMessage('register', r.domain, r.username, r.new_cx1), renewed],
+    ['unregister', 'unregister', r.unregister, registrationMessage('unregister', r.domain, r.username), renewed]
+  ]) {
+    assert(message === proof.message, `${label}: message`)
+    assert(signRegistration(action, message, hexToBytes(share.p), zero) === proof.sig, `${label}: signature`)
+    assert(verifyRegistration(action, message, proof.sig, hexToBytes(share.P).slice(1)), `${label}: does not verify`)
+  }
+  assert(registrationMessage('register', 'Cash.Example.COM', 'Alice', r.cx1) === r.register.message, 'domain and username are lowercased')
+  assert(graderDecodeCx1(bech32m.encode('cx', bech32m.toWords(hexToBytes(old.chaincode + old.P.slice(2))), 200)) === null, 'the 64-byte pre-a6c4652 shape decodes as a cx1')
+})
+
+check('spec-vectors: the lud26 transcript holds together: registration, the cx1 check, crediting, a transfer and the refusals', () => {
+  const v = LUDS_26
+  const r = v.registration
+  const domain = r.domain
+  const [share0, share1] = v.derivation[1].accounts[0].shareable
+  const shares = Object.fromEntries([share0, share1].map(s => [s.cx1, s]))
+  const mintPubkey = LUDS_25.certificates.mintPubkey
+  const fees = {baseFeeMsat: 1000, feePpm: 0}
+  const xOf = cx1 => bytesToHex(decodeCx1(cx1).publicKey.slice(1))
+  const shareQ = (share, i) => bytesToHex(ckdPub(decodeCx1(share.cx1), i).publicKey.slice(1))
+  let onFile = null
+  let paid = false
+  const used = new Set()
+  const credited = new Map() // Q -> value
+  let pendingPay = null
+  const steps = v.transcripts.steps
+  for (const [i, step] of steps.entries()) {
+    const label = `step ${i}`
+    if (step.event) {
+      if (step.event === '<fee pr> is paid') paid = true
+      else if (step.event === '<pay pr> is paid') {
+        const share = shares[onFile]
+        let n = 0
+        while (credited.has(shareQ(share, n))) n++
+        credited.set(shareQ(share, n), pendingPay)
+        pendingPay = null
+      } else throw new Error(`${label}: ${step.event}`)
+      continue
+    }
+    const res = step.response
+    const {method, url, form} = stepRequest(step)
+    const name = decodeURIComponent(url.pathname.split('/').pop())
+    if (url.pathname === '/.well-known/lnurlp/mint' && url.searchParams.has('cx1')) {
+      const cx1 = url.searchParams.get('cx1')
+      if (onFile === cx1) assert(res.status === 'OK' && res.username === r.username, `${label}: the check of the cx1 on file`)
+      else assert(res.reason === (used.has(xOf(cx1)) ? 'cx1 already used' : 'unknown cx1'), `${label}: the check answers ${res.reason}`)
+      continue
+    }
+    if (url.pathname === '/.well-known/lnurlp/mint') {
+      assert(res.commentAllowed >= 64 && res.lnurlcash.mintPubkey === mintPubkey && spendDomainOf(res.lnurlcash.withdrawLink) === domain, `${label}: mint payRequest`)
+      continue
+    }
+    if (url.pathname.startsWith('/.well-known/lnurlp/')) {
+      assert(name === r.username, `${label}: ${name}`)
+      if (method === 'GET') {
+        if (!onFile || !paid) assert(res.reason === 'unknown user', `${label}: a free or held username is "unknown user"`)
+        else {
+          assert(res.tag === 'payRequest' && res.commentAllowed === undefined, `${label}: an address is no mint payRequest`)
+          assert(res.lnurlcash.mintPubkey === mintPubkey && JSON.stringify(res.lnurlcash.fees) === '{"base_msat":1000,"ppm":0}' && spendDomainOf(res.lnurlcash.withdrawLink) === domain, `${label}: mint@'s lnurlcash object`)
+        }
+        continue
+      }
+      const cx1 = form.get('cx1')
+      const sigOk = (action, sig, message, x) => schnorr.verify(hexToBytes(sig), tagged(`LNURLcash/${action}`, message), hexToBytes(x))
+      if (method === 'POST') {
+        assert(sigOk('register', form.get('sig'), `${domain}:${name}:${cx1}`, xOf(cx1)), `${label}: the register proof does not verify`)
+        const expected = onFile === cx1 ? (paid ? 'OK' : '<fee pr>') : used.has(xOf(cx1)) ? 'cx1 already used' : onFile ? 'already registered' : '<fee pr>'
+        const got = res.status === 'OK' ? res.pr ?? 'OK' : res.reason
+        assert(got === expected, `${label}: answered ${got}, rules 1-3 give ${expected}`)
+        if (expected === '<fee pr>') {
+          onFile = cx1
+          used.add(xOf(cx1))
+        }
+      } else if (method === 'PUT') {
+        const retry = onFile === cx1
+        if (!retry) {
+          assert(sigOk('update', form.get('sig'), `${domain}:${name}:${cx1}`, xOf(onFile)), `${label}: sig is not by the key on file`)
+        }
+        assert(sigOk('register', form.get('newsig'), `${domain}:${name}:${cx1}`, xOf(cx1)), `${label}: newsig`)
+        assert(res.status === 'OK', `${label}: a valid update or its retry`)
+        onFile = cx1
+        used.add(xOf(cx1))
+      } else {
+        if (!onFile) assert(res.reason === 'unknown user', `${label}: a DELETE for a free username`)
+        else {
+          assert(sigOk('unregister', form.get('sig'), `${domain}:${name}`, xOf(onFile)) && res.status === 'OK', `${label}: unregister by the key on file`)
+          onFile = null
+          paid = false
+        }
+      }
+      continue
+    }
+    if (url.pathname === `/lnurlp/${r.username}/cb`) {
+      if (method === 'GET') {
+        const amount = Number(url.searchParams.get('amount'))
+        assert(res.pr === '<pay pr>' && res.lnurlcash.credit === graderApplyMintFee(amount, fees), `${label}: an address invoice quotes its credit`)
+        pendingPay = res.lnurlcash.credit
+      } else {
+        const d = decodeSpend(form.get('k1'))
+        assert(bytesToHex(d.outputKey) === LUDS_25.bearer_note.Q && Number(form.get('amount')) === 5000000 && res.status === 'OK', `${label}: the internal transfer of LUD-25's bearer note`)
+        const share = shares[onFile]
+        let n = 0
+        while (credited.has(shareQ(share, n))) n++
+        credited.set(shareQ(share, n), 5000000)
+      }
+      continue
+    }
+    if (url.pathname === '/w') {
+      const q = decodeNoteRef(url.searchParams.get('p'))
+      const value = credited.get(q)
+      assert(value && res.maxWithdrawable === value && res.minWithdrawable === value, `${label}: worth ${value}`)
+      const c = decodeCertificate(res.lnurlcash.c)
+      assert(c && c.amountMsat === value && bytesToHex(recoverX(c.signature, lsmDigest(`LNURLcash:${domain}:${value}:${q}:${c.t}`))) === mintPubkey.slice(2), `${label}: certificate`)
+      continue
+    }
+    if (url.pathname === '/lnurlp/mint/cb') {
+      const q = decodeNoteRef(url.searchParams.get('comment'))
+      assert(q === shareQ(shares[onFile], 0) && res.status === 'ERROR', `${label}: a mint comment naming the share's next key is refused`)
+      continue
+    }
+    throw new Error(`${label}: ${step.request}`)
+  }
+  assert(credited.get(share0.notes[0].Q) === 10000000 && credited.get(share0.notes[1].Q) === 5000000, "the credits did not land on luds' share notes 0 and 1")
+  assert(onFile === null, 'the transcript does not end unregistered')
 })
 
 // ---- the runner ----

@@ -1,11 +1,12 @@
 {
   "version": 1,
   "spec": "LUD-25 draft (lnurl/luds#301)",
-  "description": "The mutating callback. Every operation is a GET on the `callback` from the note's own withdrawRequest response. `p1`/`p2` name notes whose secrets the WALLET generates - never the SERVICE - here by a bearer note's hex h - so the SERVICE never sees, generates or persists a replacement note's spend secret. Query parameter ORDER is not significant; the expected query below is one valid serialisation and implementations should compare parsed parameters, honouring repeats.",
+  "description": "The callback (luds bea9255). A melt is LUD-03's GET: exactly one k1 and a pr, in the query string. A swap is a POST to the callback URL as given, application/x-www-form-urlencoded, its parameters in the body so its spends stay out of the URL: every k1 to burn, a p for every resulting note, and exactly one fewer amount than p, in order - each p but the last is worth its amount, the last the rest. A p names a note whose spend the WALLET generates - here by a bearer note's hex h - so the SERVICE never sees one. A swap with as many p as k1 is a rotate, with fewer a merge, with more a split. Only the order among the k1, among the p and among the amounts matters, not how they interleave; expectBody is one valid serialisation, and implementations should compare parsed parameters, honouring repeats.",
   "cases": [
     {
       "name": "melt",
       "op": "melt",
+      "method": "GET",
       "callback": "https://mint.example/w/cb",
       "params": {
         "k1": [
@@ -27,20 +28,24 @@
     {
       "name": "rotate",
       "op": "rotate",
+      "method": "POST",
       "callback": "https://mint.example/w/cb",
       "params": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6"
+        "p": [
+          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6"
+        ],
+        "amountsMsat": []
       },
-      "expectQuery": [
+      "expectBody": [
         [
           "k1",
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
         [
-          "p1",
+          "p",
           "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6"
         ]
       ]
@@ -48,48 +53,107 @@
     {
       "name": "split one note",
       "op": "split",
+      "method": "POST",
       "callback": "https://mint.example/w/cb",
       "params": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "amountMsat": 5000,
-        "p1": "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6",
-        "p2": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        "p": [
+          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6",
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amountsMsat": [
+          5000
+        ]
       },
-      "expectQuery": [
+      "expectBody": [
         [
           "k1",
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        [
+          "p",
+          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6"
         ],
         [
           "amount",
           "5000"
         ],
         [
-          "p1",
-          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6"
-        ],
-        [
-          "p2",
+          "p",
           "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
         ]
       ]
     },
     {
+      "name": "split one note in three, at whole millisatoshis",
+      "op": "split",
+      "method": "POST",
+      "callback": "https://mint.example/w/cb",
+      "params": {
+        "k1": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "p": [
+          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6",
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+          "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4"
+        ],
+        "amountsMsat": [
+          5001,
+          999
+        ]
+      },
+      "expectBody": [
+        [
+          "k1",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        [
+          "p",
+          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6"
+        ],
+        [
+          "amount",
+          "5001"
+        ],
+        [
+          "p",
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        [
+          "amount",
+          "999"
+        ],
+        [
+          "p",
+          "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4"
+        ]
+      ],
+      "why": "any number of p; amounts are whole millisatoshis (luds 67fbf61), and only the last p must come to at least 1000 msat"
+    },
+    {
       "name": "split several notes at once",
       "op": "split",
+      "method": "POST",
       "callback": "https://mint.example/w/cb",
       "params": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         ],
-        "amountMsat": 5000,
-        "p1": "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
-        "p2": "e0e77a507412b120f6ede61f62295b1a7b2ff19d3dcc8f7253e51663470c888e"
+        "p": [
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030",
+          "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4",
+          "967ebe35961d9404b393547bc6758397ddf39c46a8bf479cab1a644f9c9b2560"
+        ],
+        "amountsMsat": [
+          5000,
+          2000
+        ]
       },
-      "expectQuery": [
+      "expectBody": [
         [
           "k1",
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -99,23 +163,32 @@
           "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         ],
         [
+          "p",
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        [
           "amount",
           "5000"
         ],
         [
-          "p1",
-          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+          "p",
+          "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4"
         ],
         [
-          "p2",
-          "e0e77a507412b120f6ede61f62295b1a7b2ff19d3dcc8f7253e51663470c888e"
+          "amount",
+          "2000"
+        ],
+        [
+          "p",
+          "967ebe35961d9404b393547bc6758397ddf39c46a8bf479cab1a644f9c9b2560"
         ]
       ],
-      "why": "LUD-25 allows one or many k1 on a split - no prior merge required"
+      "why": "one swap burns any number of k1 and mints any number of p - no prior merge required"
     },
     {
       "name": "merge",
       "op": "merge",
+      "method": "POST",
       "callback": "https://mint.example/w/cb",
       "params": {
         "k1": [
@@ -123,9 +196,12 @@
           "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
           "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
         ],
-        "p1": "e0e77a507412b120f6ede61f62295b1a7b2ff19d3dcc8f7253e51663470c888e"
+        "p": [
+          "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4"
+        ],
+        "amountsMsat": []
       },
-      "expectQuery": [
+      "expectBody": [
         [
           "k1",
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -139,21 +215,54 @@
           "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
         ],
         [
-          "p1",
-          "e0e77a507412b120f6ede61f62295b1a7b2ff19d3dcc8f7253e51663470c888e"
+          "p",
+          "49cc2209d036c94d6e522c73af1fb6332a22a86b8a7722613864f5616bcaa9e4"
         ]
       ],
       "why": "k1 repeats rather than being comma-joined: append, never set"
     },
     {
-      "name": "callback that already carries query parameters",
+      "name": "a callback that already carries query parameters",
       "op": "rotate",
+      "method": "POST",
       "callback": "https://mint.example/w/cb?token=abc",
       "params": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "p1": "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6"
+        "p": [
+          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6"
+        ],
+        "amountsMsat": []
+      },
+      "expectQuery": [
+        [
+          "token",
+          "abc"
+        ]
+      ],
+      "expectBody": [
+        [
+          "k1",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        [
+          "p",
+          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6"
+        ]
+      ],
+      "why": "a swap is POSTed to the callback URL as given, its own parameters in the body"
+    },
+    {
+      "name": "a melt at a callback that already carries query parameters",
+      "op": "melt",
+      "method": "GET",
+      "callback": "https://mint.example/w/cb?token=abc",
+      "params": {
+        "k1": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "pr": "lnbc210n1pjq"
       },
       "expectQuery": [
         [
@@ -165,8 +274,8 @@
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
         [
-          "p1",
-          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6"
+          "pr",
+          "lnbc210n1pjq"
         ]
       ],
       "why": "existing parameters must be preserved, not overwritten"
@@ -176,6 +285,7 @@
     {
       "name": "melt with several k1",
       "op": "melt",
+      "method": "GET",
       "params": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -183,48 +293,129 @@
         ],
         "pr": "lnbc210n1pjq"
       },
-      "why": "LUD-25: pr MUST NOT be combined with multiple k1. Merge first, then melt."
+      "why": "a melt spends exactly one k1. Merge first, then melt."
     },
     {
-      "name": "melt with an amount",
-      "op": "melt",
+      "name": "a swap sent by GET",
+      "op": "rotate",
+      "method": "GET",
       "params": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "pr": "lnbc210n1pjq",
-        "amountMsat": 5000
+        "p": [
+          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6"
+        ],
+        "amountsMsat": []
       },
-      "why": "LUD-25: pr MUST NOT be combined with amount"
+      "why": "a GET without pr is refused: a swap is a POST, so its spends stay out of the URL (luds bea9255)"
     },
     {
-      "name": "rotate without p1",
-      "op": "rotate",
+      "name": "a melt sent by POST",
+      "op": "melt",
+      "method": "POST",
       "params": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "pr": "lnbc210n1pjq"
+      },
+      "why": "a POST with pr is refused: a melt is LUD-03's GET"
+    },
+    {
+      "name": "a swap without p",
+      "op": "rotate",
+      "method": "POST",
+      "params": {
+        "k1": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "p": [],
+        "amountsMsat": []
+      },
+      "why": "a swap carries at least one p - a SERVICE must never generate the resulting note"
+    },
+    {
+      "name": "as many amounts as p",
+      "op": "split",
+      "method": "POST",
+      "params": {
+        "k1": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "p": [
+          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6",
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amountsMsat": [
+          5000,
+          5000
         ]
       },
-      "why": "p1 is required whenever pr is absent - a SERVICE must never generate the secret"
+      "why": "exactly one fewer amount than p: the last p takes the rest"
     },
     {
-      "name": "split without p2",
+      "name": "two p and no amount",
       "op": "split",
+      "method": "POST",
       "params": {
         "k1": [
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "amountMsat": 5000,
-        "p1": "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6"
+        "p": [
+          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6",
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amountsMsat": []
       },
-      "why": "p2 is required whenever amount is present"
+      "why": "exactly one fewer amount than p"
+    },
+    {
+      "name": "an amount of 0",
+      "op": "split",
+      "method": "POST",
+      "params": {
+        "k1": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "p": [
+          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6",
+          "9b68d49bb092f71292ad76ab8fb8750d710aae5af70e43b8ec0a901d048c0030"
+        ],
+        "amountsMsat": [
+          0
+        ]
+      },
+      "why": "each amount is a positive whole number of millisatoshis"
+    },
+    {
+      "name": "two p naming one note",
+      "op": "split",
+      "method": "POST",
+      "params": {
+        "k1": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "p": [
+          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6",
+          "cp1sl6z7trlm9mjltz58200yllfekamwuw62hyf2mrc44dc8t895ntsfwr3mr"
+        ],
+        "amountsMsat": [
+          5000
+        ]
+      },
+      "why": "notes are compared by the Q they decode to: a bearer note's hex h and its cp1 are one note"
     },
     {
       "name": "no k1 at all",
       "op": "rotate",
+      "method": "POST",
       "params": {
         "k1": [],
-        "p1": "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6"
+        "p": [
+          "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6"
+        ],
+        "amountsMsat": []
       },
       "why": "nothing to burn"
     }

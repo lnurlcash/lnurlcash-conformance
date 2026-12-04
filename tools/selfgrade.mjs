@@ -15,8 +15,7 @@ import {
   gradeMint,
   gradeMintedValue,
   gradeNote,
-  gradeRegistration,
-  parseAdvertisedMintFee
+  gradeRegistration
 } from '../runner/index.mjs'
 import {readFileSync} from 'node:fs'
 
@@ -28,10 +27,7 @@ const grade = async (mockOptions, {previousPubkeys, payPath, registeredAddress} 
     const report = createReport()
     const payUrl = payPath ? `${mint.url}${payPath}` : `${mint.url}/.well-known/lnurlp/mint`
     const pay = await gradeMint(payUrl, report, {registeredAddress: Boolean(registeredAddress)})
-    const options =
-      pay && typeof pay.metadata === 'string'
-        ? {mintFee: parseAdvertisedMintFee(pay.metadata)}
-        : {}
+    const options = {}
     // What the CLI does: carry the keys the mint publishes into the note
     // checks, so a note issued before a signing-key rotation still
     // verifies. A caller can override to prove the acceptance is doing
@@ -49,8 +45,8 @@ const grade = async (mockOptions, {previousPubkeys, payPath, registeredAddress} 
 }
 
 // The grader spends the note it is given and must bring every msat home,
-// whatever the mint gets wrong. Each fixture here starts at 21000 msat and
-// charges nothing a rotate, split and merge do not refund.
+// whatever the mint gets wrong. Each fixture here starts at 21000 msat, and
+// swaps are free.
 const conserved = (report, what) => {
   if (report.final?.maxWithdrawable !== 21_000) {
     die(`${what}: the grader ended holding ${JSON.stringify(report.final)} rather than a spend of all 21000 msat`)
@@ -102,7 +98,12 @@ try {
     assert.equal('c' in body, false)
   }
   const melt = (pr = 'mock-invoice') => get(`${lifecycleMint.url}/w/cb?k1=${k1}&pr=${pr}`)
-  const rotate = () => get(`${lifecycleMint.url}/w/cb?k1=${k1}&p1=${encodeCp1(bearerNote(randomBytes(32)).outputKey)}`)
+  const rotate = () =>
+    fetch(`${lifecycleMint.url}/w/cb`, {
+      method: 'POST',
+      headers: {'content-type': 'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({k1, p: encodeCp1(bearerNote(randomBytes(32)).outputKey)}).toString()
+    }).then(r => r.json())
   const first = await melt()
   assert.equal(first.status, 'OK')
   assert.match(first.verify, /\/verify\/[0-9a-f]{32}$/)
@@ -142,7 +143,7 @@ if (plain.failed > 0) {
   process.exit(1)
 }
 const forms = [good, plain].map(
-  r => r.results.find(x => x.name.startsWith('advertises a withdrawLink')) ?? {}
+  r => r.results.find(x => x.name.startsWith('advertises lnurlcash.withdrawLink')) ?? {}
 )
 if (!forms[0].detail?.includes('plain URL form') || forms[0].status !== 'pass' || !forms[1].detail?.includes('lnurlw:// form') || forms[1].status !== 'warn') {
   console.error(`the grader did not report the withdrawLink form: ${JSON.stringify(forms)}`)
@@ -158,8 +159,9 @@ if (bad.failed === 0) {
 console.log(`ok   broken mock caught (${bad.failed} failing check${bad.failed === 1 ? '' : 's'})`)
 
 // The minted-value check: pay a mint invoice (via the test hooks - the mock
-// invents its invoices), then compare the note against the fee formula.
-const gradeMintFlow = async mockOptions => {
+// invents its invoices), then hold the note to the credit the invoice
+// quoted, or failing a quote to the fee formula.
+const gradeMintFlow = async (mockOptions, {withCredit = true} = {}) => {
   const mint = await createMockMint({
     testHooks: true,
     baseFeeMsat: 1000,
@@ -178,7 +180,8 @@ const gradeMintFlow = async mockOptions => {
     const report = createReport()
     await gradeMintedValue(`${mint.url}/w?k1=${k1}`, report, {
       mintFee: {baseFeeMsat: 1000, feePpm: 1000},
-      paidMsat: gross
+      paidMsat: gross,
+      credit: withCredit ? quote.lnurlcash?.credit : null
     })
     return report
   } finally {
@@ -186,62 +189,39 @@ const gradeMintFlow = async mockOptions => {
   }
 }
 
-const exact = await gradeMintFlow({})
-if (exact.failed > 0) {
-  console.error('a formula-exact mint FAILED the minted-value check:')
-  for (const r of exact.results.filter(r => r.status === 'fail')) {
-    console.error(`  FAIL ${r.name} - ${r.detail}`)
+for (const withCredit of [true, false]) {
+  const exact = await gradeMintFlow({}, {withCredit})
+  if (exact.failed > 0) {
+    die(`a formula-exact mint FAILED the minted-value check${withCredit ? ' against its quote' : ''}: ${exact.results.filter(r => r.status === 'fail').map(r => r.detail).join('; ')}`)
   }
-  process.exit(1)
 }
-console.log('ok   formula-exact mint passes the minted-value check')
+console.log('ok   a formula-exact mint passes the minted-value check, quoted or not')
 
-// Since luds fd80cdd the credit is rounded down to whole satoshis. A fee
-// ceilinged to a whole sat, as the reference mint charges it, gives the
-// same note for a whole-satoshi payment; an msat-exact credit is too large.
-const rounded = await gradeMintFlow({roundFeeToSat: true})
-if (rounded.failed > 0) {
-  console.error('a mint ceilinging its fee to a whole sat FAILED - for a whole-satoshi payment that is the rounded-down credit:')
-  for (const r of rounded.results.filter(r => r.status === 'fail')) {
-    console.error(`  FAIL ${r.name} - ${r.detail}`)
-  }
-  process.exit(1)
+// Each way a credit falls short, and the reading that catches it.
+for (const [options, withCredit, what] of [
+  [{creditBelowQuote: 1}, true, 'a note credited a msat below its quote'],
+  [{creditRoundedToSat: true}, false, 'a credit rounded down to whole satoshis'],
+  [{extraFeeMsat: 1}, false, 'a msat withheld past the fee']
+]) {
+  const report = await gradeMintFlow(options, {withCredit})
+  if (report.failed === 0) die(`${what} PASSED the minted-value check - it grades nothing`)
+  console.log(`ok   ${what} caught`)
 }
-console.log('ok   sat-ceilinged fee accepted, the same note as the rounded-down credit')
 
-const greedy = await gradeMintFlow({roundFeeToSat: true, extraFeeMsat: 1})
-if (greedy.failed === 0) {
-  console.error('a mint taking a msat beyond the fee PASSED - the check grades nothing')
-  process.exit(1)
-}
-console.log('ok   a msat past the fee still caught')
-
-const msatExact = await gradeMintFlow({msatExactCredit: true})
-if (msatExact.failed === 0) {
-  console.error('a mint crediting msat-exact PASSED - since luds fd80cdd the credit is rounded down to whole satoshis')
-  process.exit(1)
-}
-console.log('ok   an msat-exact credit caught')
-
-// The two split refusals LUD-25 spells out. Both need a fee-advertising
-// mint to bite at all, so they are graded against one, and each must name
-// its own check rather than merely pushing the failure count up.
+// Swaps are free and amounts whole msat (luds 9f2f8b5, 67fbf61); the fee
+// algebra and the whole-satoshi rule that came before are caught.
 const caughtBy = (report, name) =>
   report.results.some(r => r.status === 'fail' && r.name === name)
-
-const looseP2 = await grade({acceptsMissingP2: true, baseFeeMsat: 1000, feePpm: 1000})
-if (!caughtBy(looseP2, 'refuses a split with no p2')) {
-  console.error('a mint generating the change note itself PASSED - the grader is blind')
-  process.exit(1)
+const SWAP_VALUE = 'a swap conserves value to the millisatoshi'
+for (const [options, what] of [
+  [{chargesSwapFees: true, baseFeeMsat: 1000}, 'a swap charging the old base fee'],
+  [{refusesMsatAmounts: true}, 'a swap refusing an amount in whole millisatoshis']
+]) {
+  const report = await grade(options)
+  if (!caughtBy(report, SWAP_VALUE)) die(`${what} was not caught: ${statusOf(report, SWAP_VALUE)} ${detailOf(report, SWAP_VALUE)}`)
+  conserved(report, what)
+  console.log(`ok   ${what} caught, and the note brought home`)
 }
-console.log('ok   split with no p2 caught')
-
-const looseFee = await grade({splitIgnoresBaseFee: true, baseFeeMsat: 1000, feePpm: 1000})
-if (!caughtBy(looseFee, 'refuses a split whose change cannot cover the base fee')) {
-  console.error('a mint splitting past its own base fee PASSED - the grader is blind')
-  process.exit(1)
-}
-console.log('ok   split past the base fee caught')
 
 const leaky = await grade({verifyLeaksEarly: true})
 if (leaky.failed === 0) {
@@ -383,7 +363,7 @@ console.log('ok   the compliant mock credits and spends a key-path note, certifi
 // HTTP stack send the byte-identical request again. The SERVICE must return
 // its original success rather than classifying the retry as a double spend.
 
-const RETRY_CHECK = 'replays a retried mutation rather than refusing it'
+const RETRY_CHECK = 'replays a retried swap rather than refusing it'
 const REPLAYED_BURN = 'refuses a replayed burn'
 
 const refusing = await grade({retriedMutation: 'refuse', baseFeeMsat: 1000, feePpm: 1000})
@@ -471,7 +451,7 @@ console.log('ok   a registered address passes under --address')
 for (const [options, check, status, what] of [
   [{addressCommentAllowed: true}, 'a Lightning Address sets no commentAllowed (LUD-26)', 'fail', 'an address setting commentAllowed'],
   [{plusTagUnknown: true}, 'a +tag pays the same Lightning Address (LUD-26)', 'fail', 'an address refusing a +tag'],
-  [{addressFeesDiffer: true, baseFeeMsat: 1000}, "a Lightning Address carries mint@'s withdrawLink and Mint fees (LUD-26)", 'fail', "an address advertising other fees than mint@'s"],
+  [{addressFeesDiffer: true, baseFeeMsat: 1000}, "a Lightning Address carries mint@'s lnurlcash object (LUD-26)", 'fail', "an address advertising other fees than mint@'s"],
   [{addressHint: true}, "publishes no watch-only key for the address's share", 'warn', 'an address publishing its cx1 as text/cpub']
 ]) {
   const report = await grade({registeredAddress: true, ...options}, {payPath: ADDRESS_PATH, registeredAddress: true})
@@ -529,27 +509,29 @@ console.log(`ok   a compliant mint passes registration clean (${registered.resul
 
 const feeHeld = await registration({addressFeeMsat: 21000, baseFeeMsat: 1000, feePpm: 10})
 if (feeHeld.failed > 0) {
-  die(`a mint charging its advertised address fee failed: ${feeHeld.results.filter(r => r.status === 'fail').map(r => `${r.name} - ${r.detail}`).join('; ')}`)
+  die(`a mint charging an address fee failed: ${feeHeld.results.filter(r => r.status === 'fail').map(r => `${r.name} - ${r.detail}`).join('; ')}`)
 }
 if (!/held on an address fee of 21000 msat/.test(detailOf(feeHeld, 'registers a username with a valid proof (LUD-26)'))) {
   die(`the fee-held registration was not named: ${detailOf(feeHeld, 'registers a username with a valid proof (LUD-26)')}`)
 }
-if (statusOf(feeHeld, 'unregisters with the key on file (LUD-26)') !== 'skip') {
+if (statusOf(feeHeld, 'unregisters with the key on file, and answers a repeat "unknown user" (LUD-26)') !== 'skip') {
   die('a registration held on an unpaid fee was graded as if published')
 }
-console.log('ok   a mint charging its advertised address fee passes, and the unpaid half is skipped and named')
+console.log('ok   a mint charging an address fee passes, and the unpaid half is skipped and named')
 
 for (const [options, check, what] of [
-  [{addressFeeMsat: 21000, addressFeeChargedMsat: 30000}, 'registers a username with a valid proof (LUD-26)', 'an address fee above the advertised one'],
-  [{addressFeeChargedMsat: 5000}, 'registers a username with a valid proof (LUD-26)', 'an address fee charged with none advertised'],
   [{addressFeeMsat: 21000, publishesUnpaidAddress: true}, 'publishes no address before its fee settles (LUD-26)', 'an address published before its fee settles'],
   [{registrationUnverified: true}, 'refuses a registration proof that does not bind its key, domain and cx1', 'a registration that verifies nothing'],
-  [{registrationWithoutCx1: true}, 'refuses a registration proof that does not bind its key, domain and cx1', 'a registration proof binding no cx1'],
+  [{legacyProofs: true}, 'refuses a registration proof that does not bind its key, domain and cx1', 'a registration proof over sha256, not the tagged hash'],
+  [{refusesRegistrationRetry: true}, 'answers a repeated registration as a retry (LUD-26)', 'a repeated registration refused'],
+  [{noCx1Check: true}, 'answers the cx1 check of a share it never saw "unknown cx1" (LUD-26)', 'no cx1 check'],
+  [{acceptsShareKeyComments: true}, "refuses a mint comment naming the share's next keys (LUD-26)", "a mint comment naming a share's next key accepted"],
+  [{underscoreMint: false}, 'serves the mint payRequest at mint@ and _@ (LUD-26)', 'no mint payRequest at _@'],
   [{overwritesRegistration: true}, 'refuses a second registration of a taken username (LUD-26)', 'a POST overwriting a registration'],
   [{reusesCx1: true}, 'refuses a cx1 it has accepted before (LUD-26)', 'a cx1 registered twice'],
   [{reusesCx1: 'byCx1'}, 'refuses a cx1 it has accepted before (LUD-26)', 'a cx1 rule comparing strings, not x(P)'],
-  [{reusesCx1: 'afterUnregister'}, 'moves a username to a new cx1 with a PUT (LUD-26)', 'a cx1 forgotten once off file'],
-  [{acceptsReservedUsernames: true}, 'refuses the usernames mint and <name>+<tag> (LUD-26)', 'a reserved username registered'],
+  [{reusesCx1: 'afterUnregister'}, 'moves a username to a new cx1 with a PUT, and replays its retry (LUD-26)', 'a cx1 forgotten once off file'],
+  [{acceptsReservedUsernames: true}, 'refuses the usernames mint, _ and any outside a-z0-9-_. (LUD-26)', 'a reserved username registered'],
   [{updateChecksOnly: 'sig'}, 'refuses an update without both proofs (LUD-26)', 'an update checking sig alone'],
   [{updateChecksOnly: 'newsig'}, 'refuses an update without both proofs (LUD-26)', 'an update checking newsig alone'],
   [{unregisterUnverified: true}, 'refuses an unregister not signed by the key on file (LUD-26)', 'an unregister that verifies nothing'],
@@ -621,15 +603,18 @@ console.log('ok   a mint echoing on the quote alone is graded, not written off a
 await disagreement('payRequest,quote', /mint address document does not/)
 console.log('ok   a mint address that contradicts the payRequest warns and names it')
 
-// Two quotes against one output id is soft: the draft says nothing, and
-// the refusal is an inference from the collision rule the withdraw
-// callback already enforces. Named, never failed.
-const doubleSold = await grade({mintToHash: true, mintToHashAcceptsUsedH: true})
-if (statusOf(doubleSold, MINT_TO_HASH_CHECK) !== 'warn') {
-  die(`a mint selling one output id twice did not warn: ${statusOf(doubleSold, MINT_TO_HASH_CHECK)}`)
+// Two quotes against one output id: its Q is pending once the first exists,
+// and the second is refused as exactly "pending" (luds 4c4719b); a retry of
+// the first gets the first invoice.
+for (const [options, what] of [
+  [{mintToHash: true, mintToHashAcceptsUsedH: true}, 'a second quote against one output id'],
+  [{pendingQuote: 'issued'}, 'a second invoice for a pending Q'],
+  [{quoteRetry: 'fresh'}, 'a retried mint request answered with a new invoice']
+]) {
+  const report = await grade(options)
+  if (!caughtBy(report, MINT_TO_HASH_CHECK)) die(`${what} was not caught: ${statusOf(report, MINT_TO_HASH_CHECK)} ${detailOf(report, MINT_TO_HASH_CHECK)}`)
+  console.log(`ok   ${what} caught`)
 }
-if (doubleSold.failed > 0) die('a mint selling one output id twice FAILED - that refusal is an inference, so it warns')
-console.log('ok   a second quote against one output id warns and never fails')
 
 // ---- the same capability, spelt the way LUD-25 actually spells it ------
 //
@@ -738,7 +723,7 @@ console.log('ok   a bound mint credits the wallet\'s own hash, and the preimage 
   })
   try {
     const payRequest = await (await fetch(`${mint.url}/.well-known/lnurlp/mint`)).json()
-    if (payRequest.mintToHash !== true || payRequest.mintPubkey !== mint.state.pubkey) {
+    if (payRequest.mintToHash !== true || payRequest.lnurlcash?.mintPubkey !== mint.state.pubkey) {
       die('the receipt mock did not publish its verification key before payment')
     }
     const secret = bytesToHex(randomBytes(32))
@@ -746,7 +731,7 @@ console.log('ok   a bound mint credits the wallet\'s own hash, and the preimage 
     const quote = await (
       await fetch(`${mint.url}/p/cb?amount=21000&comment=${h}&h=${h}`)
     ).json()
-    if (quote.mintToHash !== true || quote.mint?.h !== h || quote.mint?.amount !== 21000) {
+    if (quote.mintToHash !== true || quote.mint?.h !== h || quote.mint?.amount !== quote.lnurlcash?.credit) {
       die('the receipt mock did not commit the bound quote before payment')
     }
     if (quote.mint.sig !== undefined) die('the receipt mock signed an unpaid quote')
@@ -922,11 +907,11 @@ const taproot = [
     ['the informational GET refuses a spend that does not verify', 'refuses a leaf version other than 0xc0'],
     'an informational GET that looks up Q without verifying the spend'
   ],
-  [{replayMatchesStrings: true}, ['replays a retried mutation rather than refusing it'], 'a retry matched on strings, not notes'],
+  [{replayMatchesStrings: true}, ['replays a retried swap rather than refusing it'], 'a retry matched on strings, not notes'],
   [
     {alreadyInUseReason: 'Output already in use.'},
-    ['refuses a p1 naming a burned note, as "already in use"'],
-    'a p1 collision refused with the wrong reason'
+    ['refuses a p naming a burned note, as "already in use"', 'refuses a mint comment naming a used note, as "already in use"'],
+    'a p collision refused with the wrong reason'
   ],
   [
     {refusesCp1Outputs: true},
@@ -957,13 +942,13 @@ for (const [fixture, names, what] of taproot) {
 // turning a large merge into a malformed one rather than a clean error. A
 // SERVICE MAY refuse an oversized request outright with "too many k1". The
 // grade is informational either way; what must never happen is an OK.
-const CAP_CHECK = 'refuses an oversized merge cleanly (optional cap)'
+const CAP_CHECK = 'refuses an oversized swap cleanly (optional cap)'
 
 const uncapped = await grade({})
 if (statusOf(uncapped, CAP_CHECK) !== 'pass') {
   die(`a mint without an explicit cap was graded ${statusOf(uncapped, CAP_CHECK)} - the cap is a MAY`)
 }
-if (!detailOf(uncapped, CAP_CHECK).includes('no explicit cap')) {
+if (!detailOf(uncapped, CAP_CHECK).includes('no cap')) {
   die(`an uncapped mint was not reported as such: ${detailOf(uncapped, CAP_CHECK)}`)
 }
 
@@ -1024,12 +1009,20 @@ for (const [options, check, what, status = 'fail'] of [
   [{certificateTime: 'future'}, EVERY_CERTIFICATE, 'a certificate signed ahead of the clock'],
   [{certificateTime: 'unsigned'}, EVERY_CERTIFICATE, 'a certificate whose t is not signed'],
   [{goneAtInfo: 'error'}, 'reports a spent note distinguishably from an unknown one', 'a burned note answered as an error at the informational GET'],
-  [{unknownReason: 'Unknown note.'}, 'reports an unknown note distinguishably', 'an uncredited note answered "Unknown note."'],
-  [{payRequestMintPubkey: false}, 'publishes mintPubkey on the mint payRequest (LUD-25)', 'a mint payRequest without mintPubkey'],
+  [{unknownReason: 'Unknown note.'}, 'reports an unknown note as "unknown note"', 'an uncredited note answered "Unknown note."'],
+  [{payRequestMintPubkey: false}, 'publishes lnurlcash.mintPubkey (LUD-25)', 'a mint payRequest without mintPubkey'],
   [{noteInfoPayLink: false}, 'informational GET echoes the k1 it was queried with', 'a withdrawRequest without payLink'],
-  [{verifyByPaymentHash: true}, 'issues an invoice for the amount requested', 'a verify URL named by the payment hash'],
-  [{acceptsSubSatSplit: true}, 'refuses a split whose amount is not whole satoshis', 'a split of a fraction of a satoshi accepted'],
-  [{noStore: false}, 'answers with Cache-Control: no-store where spends travel', 'responses without Cache-Control: no-store', 'warn']
+  [{verifyByPaymentHash: true}, 'issues an invoice quoting what it will credit', 'a verify URL named by the payment hash'],
+  [{noStore: false}, 'answers with Cache-Control: no-store where spends travel', 'responses without Cache-Control: no-store', 'warn'],
+  // luds 3751008 to 67fbf61
+  [{shape: 'flat'}, 'carries a lnurlcash object (LUD-25)', 'LUD-25 fields at the top level, not in lnurlcash'],
+  [{feesAdvertised: false}, 'advertises lnurlcash.fees (LUD-25)', 'a mint advertising no fees'],
+  [{feesAdvertised: false}, "the withdrawRequest carries the mint payRequest's fees", 'a withdrawRequest without fees'],
+  [{quotesCredit: false}, 'issues an invoice quoting what it will credit', 'a mint invoice quoting no credit'],
+  [{extraFeeMsat: 1}, 'issues an invoice quoting what it will credit', 'a quote below what the fees give'],
+  [{swapsByGet: true}, 'refuses a swap sent by GET and a melt sent by POST', 'a swap taken by GET'],
+  [{noSwapCors: true}, 'rotate mints a note the service never saw the secret of', 'a swap answered without CORS', 'warn'],
+  [{underscoreMint: false}, 'serves the mint payRequest at mint@ and _@ (LUD-26)', 'no mint payRequest at _@', 'warn']
 ]) {
   const report = await grade(options)
   if (statusOf(report, check) !== status) {

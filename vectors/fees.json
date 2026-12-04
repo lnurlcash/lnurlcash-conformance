@@ -1,191 +1,143 @@
 {
   "version": 1,
   "spec": "LUD-25 draft (lnurl/luds#301)",
-  "description": "Optional mint fees (LUD-25) and the address fee (LUD-26). A SERVICE advertises what it withholds on minting with a \"Mint fees: <base_fee_msat>,<fee_ppm>\" token anywhere in its text/plain metadata entry, so a WALLET can warn the payer that the note it ends up holding is worth less than the invoice it paid. The values are plain base-10 integers separated by commas and end at whitespace or the end of the entry; \"Mint fees:\" may be followed by spaces. A third value is LUD-26's address fee per Lightning Address registration (addressFeeMsat; null when absent or unparseable, which a WALLET reads as free and so refuses any registration invoice). A SERVICE without the token is fee-free; a token whose first two values do not parse is a fee the WALLET does not know (expect null, unknown: true), and it relies on maxWithdrawable alone.",
+  "description": "Mint fees (LUD-25, luds 3751008 to 67fbf61). A SERVICE MUST advertise lnurlcash.fees = {\"base_msat\": integer, \"ppm\": integer} in its mint payRequest and its withdrawRequest, the same in both, and quotes with every mint invoice lnurlcash.credit, what the note will be worth: at least what fees give, never less. Value pays only on its way in: swaps are free, and a melt pays exactly the note's value. parse reads a response's lnurlcash object as a WALLET does, to {baseFeeMsat, feePpm} or null where fees is missing or not two non-negative safe integers, ppm under a million; there is no metadata token any more.",
   "formula": {
-    "apply": "max(0, gross - base_fee_msat - floor(gross * fee_ppm / 1_000_000)), rounded down to whole satoshis (luds fd80cdd)",
-    "grossUp": "the smallest gross for which apply(gross) >= net; equal to net when net is whole satoshis",
-    "baseFee": "base_fee_msat MUST be a multiple of 1000; an advertisement whose base is not is unknown",
+    "apply": "gross - base_msat - floor(gross * ppm / 1_000_000), in whole millisatoshis; refused as \"insufficient value\" below 1000 msat (luds 67fbf61)",
+    "grossUp": "the smallest gross for which apply(gross) >= net, which credits exactly net",
+    "quote": "SERVICE MAY quote a credit above apply(gross), never below; the quote is what the note is worth",
     "overflowWarning": "compute the proportional term as floor(gross/1e6)*ppm + floor((gross%1e6)*ppm/1e6). A direct gross*ppm overflows 64-bit unsigned at realistic amounts (2.1e15 msat is 21M BTC; times 999999 ppm is ~2.1e21, past the 1.8e19 limit).",
     "minimality": "grossUp must return the exact minimum. A linear estimate followed by a one-msat walk is unbounded for a near-100% fee - about a million steps at 999999 ppm - so any guard on that walk yields a non-minimal answer on input a hostile SERVICE can choose. Use binary search: apply is non-decreasing with steps of 0 or 1."
   },
   "parse": [
     {
-      "metadata": "[[\"text/plain\",\"a mint\"],[\"text/plain\",\"Mint fees: 1000,2000\"]]",
+      "lnurlcash": {
+        "fees": {
+          "base_msat": 1000,
+          "ppm": 2000
+        }
+      },
       "expect": {
         "baseFeeMsat": 1000,
-        "feePpm": 2000,
-        "addressFeeMsat": null
+        "feePpm": 2000
       }
     },
     {
-      "metadata": "[[\"text/plain\",\"Mint fees:1000,2000\"]]",
+      "lnurlcash": {
+        "fees": {
+          "base_msat": 0,
+          "ppm": 0
+        }
+      },
+      "expect": {
+        "baseFeeMsat": 0,
+        "feePpm": 0
+      },
+      "why": "an explicit zero fee: minting is free"
+    },
+    {
+      "lnurlcash": {
+        "fees": {
+          "base_msat": 500,
+          "ppm": 0
+        }
+      },
+      "expect": {
+        "baseFeeMsat": 500,
+        "feePpm": 0
+      },
+      "why": "a base fee in whole millisatoshis (luds 67fbf61); it no longer has to be whole satoshis"
+    },
+    {
+      "lnurlcash": {
+        "fees": {
+          "base_msat": 1000,
+          "ppm": 2000,
+          "flat_msat": 5
+        }
+      },
       "expect": {
         "baseFeeMsat": 1000,
-        "feePpm": 2000,
-        "addressFeeMsat": null
+        "feePpm": 2000
       },
-      "why": "whitespace after the colon is optional"
+      "why": "a WALLET ignores keys it does not know"
     },
     {
-      "metadata": "[[\"text/plain\",\"a mint. Mint fees: 1000,2000 and a description\"]]",
-      "expect": {
-        "baseFeeMsat": 1000,
-        "feePpm": 2000,
-        "addressFeeMsat": null
+      "lnurlcash": {
+        "withdrawLink": "https://mint.example/w"
       },
-      "why": "the token is found anywhere in the entry, and its values end at whitespace (luds 92e430f)"
+      "expect": null,
+      "why": "no fees: a SERVICE MUST advertise them"
     },
     {
-      "metadata": "[[\"text/plain\",\"Mint fees: 1000 , 2000 \"]]",
-      "expect": null,
-      "unknown": true,
-      "why": "values end at whitespace, so this is one value: the token is present but does not parse"
+      "lnurlcash": {
+        "fees": null
+      },
+      "expect": null
     },
     {
-      "metadata": "[[\"text/plain\",\"a mint\"]]",
+      "lnurlcash": {
+        "fees": {
+          "base_msat": 1000
+        }
+      },
       "expect": null,
-      "why": "no fee entry - read as fee-free"
-    },
-    {
-      "metadata": "[[\"text/plain\",\"Mint fees: 0,0\"]]",
-      "expect": null,
-      "why": "an explicit zero fee is identical to no fee; callers should not have to special-case it"
-    },
-    {
-      "metadata": "[[\"text/plain\",\"Mint fees: 0,1000000\"]]",
-      "expect": null,
-      "unknown": true,
-      "why": "a fee of 100% or more can never net anything, and would make a naive gross-up walk hang - refuse it as no valid entry"
-    },
-    {
-      "metadata": "[[\"text/plain\",\"Mint fees: 0,2000000\"]]",
-      "expect": null,
-      "unknown": true,
-      "why": "above 100%"
-    },
-    {
-      "metadata": "[[\"text/identifier\",\"Mint fees: 1000,2000\"]]",
-      "expect": null,
-      "why": "only text/plain entries carry the fee advertisement"
-    },
-    {
-      "metadata": "[[\"text/plain\",\"Mint fees: -1,2000\"]]",
-      "expect": null,
-      "unknown": true,
-      "why": "negative components are not a valid advertisement"
-    },
-    {
-      "metadata": "[[\"text/plain\",\"Mint fees: 1000\"]]",
-      "expect": null,
-      "unknown": true,
       "why": "both components are required"
     },
     {
-      "metadata": "[[\"text/plain\",\"Mint fees: 1000,2000,21000\"]]",
-      "expect": {
-        "baseFeeMsat": 1000,
-        "feePpm": 2000,
-        "addressFeeMsat": 21000
+      "lnurlcash": {
+        "fees": {
+          "base_msat": "1000",
+          "ppm": 2000
+        }
       },
-      "why": "a third value is the LUD-26 address fee"
-    },
-    {
-      "metadata": "[[\"text/plain\",\"Mint fees: 0,0,21000\"]]",
-      "expect": {
-        "baseFeeMsat": 0,
-        "feePpm": 0,
-        "addressFeeMsat": 21000
-      },
-      "why": "an address fee alone, with no mint fee"
-    },
-    {
-      "metadata": "[[\"text/plain\",\"Mint fees: 0,0,0\"]]",
       "expect": null,
-      "why": "every value zero is identical to no fee"
+      "why": "numbers, not strings"
     },
     {
-      "metadata": "[[\"text/plain\",\"Mint fees: 1000,2000,x\"]]",
-      "expect": {
-        "baseFeeMsat": 1000,
-        "feePpm": 2000,
-        "addressFeeMsat": null
+      "lnurlcash": {
+        "fees": {
+          "base_msat": 1000.5,
+          "ppm": 2000
+        }
       },
-      "why": "an unparseable third value leaves the mint fee standing and the address fee unadvertised"
+      "expect": null,
+      "why": "whole millisatoshis"
     },
     {
-      "metadata": "[[\"text/plain\",\"Mint fees: 1000,2000,21000,7\"]]",
-      "expect": {
-        "baseFeeMsat": 1000,
-        "feePpm": 2000,
-        "addressFeeMsat": 21000
+      "lnurlcash": {
+        "fees": {
+          "base_msat": -1,
+          "ppm": 2000
+        }
       },
-      "why": "values after the third are defined by no LUD yet and ignored"
+      "expect": null,
+      "why": "negative components are not a valid advertisement"
     },
     {
-      "metadata": "[[\"text/plain\",\"Mint fees: 1000,2000 Address fee: 21000\"]]",
-      "expect": {
-        "baseFeeMsat": 1000,
-        "feePpm": 2000,
-        "addressFeeMsat": null
+      "lnurlcash": {
+        "fees": {
+          "base_msat": 0,
+          "ppm": 1000000
+        }
       },
-      "why": "the separate \"Address fee:\" token of luds 92abbb3 was folded into Mint fees in 92e430f and is no longer read"
-    },
-    {
-      "metadata": "[[\"text/plain\",\"Mint fees: 99999999999999999999,2000\"]]",
       "expect": null,
-      "unknown": true,
-      "why": "digits past 2^53 lose integer precision in most languages - refuse rather than estimate with a mangled fee"
+      "why": "a fee of 100% or more can never credit anything, and would make a naive gross-up walk hang"
     },
     {
-      "metadata": "[[\"text/plain\",\"Mint fees: 1000,99999999999999999999\"]]",
-      "expect": null,
-      "unknown": true,
-      "why": "the same for the ppm component (a ppm this large fails the 100% rule regardless)"
-    },
-    {
-      "metadata": "not json",
-      "expect": null
-    },
-    {
-      "metadata": "{}",
-      "expect": null,
-      "why": "metadata must be an array"
-    },
-    {
-      "metadata": "[]",
-      "expect": null
-    },
-    {
-      "metadata": "[[\"text/plain\",\"Mint fees: 2000,0\"]]",
-      "expect": {
-        "baseFeeMsat": 2000,
-        "feePpm": 0,
-        "addressFeeMsat": null
-      }
-    },
-    {
-      "metadata": "[[\"text/plain\",\"Mint fees: 500,0\"]]",
-      "expect": null,
-      "unknown": true,
-      "why": "base_fee_msat MUST be a multiple of 1000 (luds fd80cdd): a sub-satoshi base cannot be withheld from a whole-satoshi credit, so the fee is unknown"
-    },
-    {
-      "metadata": "[[\"text/plain\",\"Mint fees: 0,5000\"]]",
-      "expect": {
-        "baseFeeMsat": 0,
-        "feePpm": 5000,
-        "addressFeeMsat": null
-      }
-    },
-    {
-      "metadata": "[[\"text/plain\",\"Mint fees: 2000,0\"],[\"text/plain\",\"Mint fees: 1000,2000\"]]",
-      "expect": {
-        "baseFeeMsat": 2000,
-        "feePpm": 0,
-        "addressFeeMsat": null
+      "lnurlcash": {
+        "fees": {
+          "base_msat": 9007199254740992,
+          "ppm": 0
+        }
       },
-      "why": "the first valid advertisement wins"
+      "expect": null,
+      "why": "past 2^53 an integer loses precision in most languages - refuse rather than estimate with a mangled fee"
+    },
+    {
+      "lnurlcash": null,
+      "expect": null,
+      "why": "no lnurlcash object: not a mint"
     }
   ],
   "apply": [
@@ -195,7 +147,7 @@
         "baseFeeMsat": 1000,
         "feePpm": 2000
       },
-      "expect": 98000
+      "expect": 98800
     },
     {
       "grossMsat": 100000,
@@ -211,8 +163,26 @@
         "baseFeeMsat": 2000,
         "feePpm": 0
       },
-      "expect": 0,
-      "why": "never negative"
+      "error": "insufficient value",
+      "why": "below 1000 msat: refused before an invoice exists"
+    },
+    {
+      "grossMsat": 1999,
+      "fee": {
+        "baseFeeMsat": 1000,
+        "feePpm": 0
+      },
+      "error": "insufficient value",
+      "why": "credits 999 msat: insufficient value"
+    },
+    {
+      "grossMsat": 2000,
+      "fee": {
+        "baseFeeMsat": 1000,
+        "feePpm": 0
+      },
+      "expect": 1000,
+      "why": "credits exactly 1000 msat, the smallest note"
     },
     {
       "grossMsat": 1001,
@@ -220,7 +190,7 @@
         "baseFeeMsat": 0,
         "feePpm": 1
       },
-      "expect": 1000,
+      "expect": 1001,
       "why": "the proportional part floors to zero"
     },
     {
@@ -229,15 +199,7 @@
         "baseFeeMsat": 0,
         "feePpm": 1
       },
-      "expect": 1999000
-    },
-    {
-      "grossMsat": 0,
-      "fee": {
-        "baseFeeMsat": 0,
-        "feePpm": 1000
-      },
-      "expect": 0
+      "expect": 1999998
     },
     {
       "grossMsat": 21000,
@@ -245,7 +207,7 @@
         "baseFeeMsat": 0,
         "feePpm": 10000
       },
-      "expect": 20000
+      "expect": 20790
     },
     {
       "grossMsat": 2100000000000000,
@@ -271,8 +233,8 @@
         "baseFeeMsat": 1000,
         "feePpm": 1000
       },
-      "expect": 498000,
-      "why": "nets 498500 msat before rounding, so the note is worth 498000 msat: the credit is rounded down to whole satoshis (luds fd80cdd). An implementation that stays msat-exact mints a note half a sat too large"
+      "expect": 498500,
+      "why": "credits 498500 msat: whole millisatoshis since luds 67fbf61. An implementation still rounding to whole satoshis, as fd80cdd had it, quotes 498000 and falls below what its fees promise"
     }
   ],
   "grossUp": [
@@ -282,7 +244,7 @@
         "baseFeeMsat": 1000,
         "feePpm": 2000
       },
-      "expect": 100200
+      "expect": 99999
     },
     {
       "netMsat": 100000,
@@ -293,7 +255,7 @@
       "expect": 100000
     },
     {
-      "netMsat": 1,
+      "netMsat": 1000,
       "fee": {
         "baseFeeMsat": 1000,
         "feePpm": 0
@@ -317,7 +279,7 @@
       "expect": 22044
     },
     {
-      "netMsat": 1,
+      "netMsat": 1000,
       "fee": {
         "baseFeeMsat": 0,
         "feePpm": 999999
@@ -334,6 +296,15 @@
       "expect": 999999000001
     },
     {
+      "netMsat": 1501,
+      "fee": {
+        "baseFeeMsat": 1000,
+        "feePpm": 1000
+      },
+      "expect": 2503,
+      "why": "a net that is no whole satoshi"
+    },
+    {
       "netMsat": 0,
       "fee": {
         "baseFeeMsat": 1000,
@@ -344,7 +315,7 @@
     }
   ],
   "grossUpRoundTrip": {
-    "note": "for every fee and net amount below, apply(grossUp(net, fee), fee) must be at least net (exactly net when net is whole satoshis), and apply(grossUp(net, fee) - 1, fee) must be strictly less than net - that is, the result is the true minimum, not merely sufficient",
+    "note": "for every fee and net amount below, apply(grossUp(net, fee), fee) must be exactly net, and apply(grossUp(net, fee) - 1, fee) strictly less than net - that is, the result is the true minimum, not merely sufficient",
     "fees": [
       {
         "baseFeeMsat": 0,
@@ -369,14 +340,16 @@
       {
         "baseFeeMsat": 0,
         "feePpm": 1
+      },
+      {
+        "baseFeeMsat": 1,
+        "feePpm": 0
       }
     ],
     "netAmountsMsat": [
-      1,
-      2,
-      999,
       1000,
       1001,
+      1999,
       21000,
       100000,
       1000000,

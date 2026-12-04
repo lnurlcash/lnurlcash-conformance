@@ -1,22 +1,61 @@
 {
   "version": 1,
   "spec": "LUD-25 draft (lnurl/luds#301)",
-  "description": "The state machine a holder must implement, and the transitions that are fund-critical. These are behavioural requirements rather than pure functions, so they are expressed as scenarios the mock mint can drive.",
+  "description": "The state machine a holder must implement, and the transitions that are fund-critical. A SERVICE answers each Q by its state (luds 4c4719b): unknown, outstanding, pending (mid-melt, or named by an open mint invoice) or burned, and changes it only along the transitions LUD-25 lists. These are behavioural requirements rather than pure functions, so they are expressed as scenarios the mock mint can drive.",
   "states": [
     "pending",
     "confirmed",
     "spent"
   ],
+  "noteStates": [
+    "unknown",
+    "outstanding",
+    "pending",
+    "burned"
+  ],
+  "transitions": [
+    {
+      "from": "unknown",
+      "to": "pending",
+      "when": "a mint invoice names it"
+    },
+    {
+      "from": "unknown",
+      "to": "outstanding",
+      "when": "a swap names it as a p, or LUD-26 credits it"
+    },
+    {
+      "from": "outstanding",
+      "to": "pending",
+      "when": "it is melted"
+    },
+    {
+      "from": "outstanding",
+      "to": "burned",
+      "when": "a swap spends it"
+    },
+    {
+      "from": "pending",
+      "to": "outstanding",
+      "when": "its mint invoice is paid, or its melt's payment fails"
+    },
+    {
+      "from": "pending",
+      "to": "burned",
+      "when": "its mint invoice expires or is cancelled, or its melt's payment settles"
+    }
+  ],
   "scenarios": [
     {
-      "name": "mint to a wallet-generated secret",
+      "name": "mint to a wallet-generated note",
       "steps": [
         "persist a fresh secret",
-        "send its hash as the LUD-12 comment",
+        "send its cp1, or a bearer note's hex h, as the LUD-12 comment",
+        "show the quoted credit",
         "pay the invoice",
-        "claim with the persisted secret"
+        "look the note up by p"
       ],
-      "requirement": "a SERVICE MUST reject a missing or malformed comment before invoicing. The payment preimage is only settlement proof; the freshly minted bearer k1 is the WALLET-generated secret whose hash was carried in comment."
+      "requirement": "a SERVICE MUST reject a missing or malformed comment, or one naming a used Q, before invoicing, and quote lnurlcash.credit with the invoice. The Q is pending until the invoice is paid, then outstanding at exactly the quoted credit. The payment preimage is only settlement proof."
     },
     {
       "name": "melt is not settlement",
@@ -25,23 +64,23 @@
         "receive OK",
         "observe the note still reserved"
       ],
-      "requirement": "OK on a melt means the payment is in flight. The note MUST NOT be treated as confirmed spent until settlement, and a failed payment restores it to outstanding. The OK carries LUD-21 verify: settled true (with the preimage) confirms the burn, Not found confirms the failure and the restored note. A holder locking it optimistically must be able to unlock on a confirmed failure."
+      "requirement": "OK on a melt means the payment is in flight. The note MUST NOT be treated as confirmed spent until settlement, and a failed payment restores it to outstanding. The OK carries LUD-21 verify: settled true (with the preimage) confirms the burn; an error means look the note up, and a note outstanding again means the melt failed. A holder locking it optimistically must be able to unlock on a confirmed failure."
     },
     {
       "name": "pending lockout",
       "steps": [
         "melt k1",
-        "attempt a rotate on the same k1 before settlement"
+        "attempt a swap on the same k1 before settlement"
       ],
-      "requirement": "the second call fails with reason \"pending\" and MUST be retried, never read as spent. Meanwhile the informational GET answers the note as worth 0 (luds fd80cdd)"
+      "requirement": "the swap fails with reason \"pending\" and MUST be retried, never read as spent. Meanwhile the informational GET answers the note as worth 0"
     },
     {
-      "name": "ambiguous rotate",
+      "name": "ambiguous swap",
       "steps": [
-        "rotate",
+        "swap",
         "the connection drops before a response"
       ],
-      "requirement": "the fresh secret MUST be preserved, because the SERVICE may have minted it. Probe the input k1 with an informational GET: still live means the request never landed and the secret can be dropped; spent or unknown means the burn landed and the preserved secret is the only remaining money; a failed probe means keep everything."
+      "requirement": "every fresh spend MUST be preserved, because the SERVICE may have minted them. Retry the same request, which returns its original answer once accepted; or look the inputs and outputs up by p: an input still outstanding and every p unknown means the request never landed, and the fresh spends can be reused in the next one; a failed lookup means keep everything."
     },
     {
       "name": "ambiguous split",
@@ -49,25 +88,24 @@
         "split",
         "the response is unparseable"
       ],
-      "requirement": "BOTH fresh secrets must be preserved, in output order: the split-off note first, then the change"
+      "requirement": "EVERY fresh spend must be preserved, in the order of the request: each p's note, the last holding the rest"
     },
     {
-      "name": "a retried mutation",
+      "name": "a retried swap",
       "steps": [
-        "rotate",
+        "swap",
         "the connection drops after the SERVICE applied it",
-        "the HTTP stack silently resends the identical request"
+        "the WALLET sends the same request again"
       ],
-      "requirement": "a SERVICE MUST recognize the byte-identical retry from the same k1 set, p1, p2 and amount, and return the original success, with the same c and c2 where the outputs had any, without moving balance again. A WALLET still persists every fresh output secret before sending the first request and keeps it across an ambiguous transport failure. A request that changes any recorded field is a genuine double-spend attempt and gets the ordinary already-spent refusal."
+      "requirement": "a SERVICE MUST recognise a request that burns the same set of Q with the same p and amount in the same order, compared decoded, and return the original success - one certificate per p, fresh ones allowed - without moving balance again. A request that changes any of them is no retry: its p are outstanding, and it is refused \"already in use\"."
     },
     {
-      "name": "settle a merge or split output",
+      "name": "settle a swap's outputs",
       "steps": [
-        "merge",
-        "informational GET on the new note",
-        "rotate"
+        "split",
+        "look each output up by p"
       ],
-      "requirement": "neither response carries the output amount, and a fee-charging SERVICE may have deducted from a split's change or refunded into a merge's result. The authoritative value comes from the informational GET, and that GET puts k1 on the wire, so a rotate should follow."
+      "requirement": "each p but the last is worth its amount and the last the rest, with no fee: swaps are free (luds 9f2f8b5). The certificates in c carry each value too; the informational GET by p is the authoritative one, and it puts no spend on the wire."
     },
     {
       "name": "a duplicated k1",
@@ -75,23 +113,23 @@
         "merge with the same k1 given twice",
         "observe the refusal"
       ],
-      "requirement": "a SERVICE MUST refuse a mutation that names the same k1 more than once, atomically and before burning anything - counting one note's value twice into a merge or split output creates money from nothing. The reference mint refuses (inside its transaction, the second burn of a duplicate finds the first already spent it, and everything rolls back); a SERVICE that instead deduplicates and proceeds at the note's true value conserves funds only by accident, and the grader marks it with a warning rather than a pass."
+      "requirement": "a SERVICE MUST refuse a swap with two spends that open the same Q, atomically and before burning anything - counting one note's value twice creates money from nothing. Notes are compared by the Q they decode to: a bearer note's preimage and its cw1 are one note."
     },
     {
-      "name": "an output hash already in use",
+      "name": "an output already in use",
       "steps": [
-        "rotate with h set to the id of an existing note, or to the payment hash of an invoice the SERVICE issued",
+        "swap with a p naming an outstanding or burned note, or a pending one",
         "observe the refusal"
       ],
-      "requirement": "a SERVICE MUST refuse p1/p2 values that collide with any note id it has ever minted or any invoice payment hash it has ever issued, before burning anything. Minting over an existing id hands the output to whoever already knows that id's preimage - for a pending mint invoice that is its future payer, and for a burned note it is every previous holder - or it bricks a paid mint whose settlement can no longer register under that key. A WALLET drawing fresh 32-byte secrets never collides honestly, so a collision is always adversarial. Refuse with the same reason as any dead k1: which table the id collided with is an oracle nobody is owed."
+      "requirement": "a SERVICE MUST refuse a p naming a used Q before burning anything: \"already in use\" for an outstanding or burned one, \"pending\" for a pending one. Minting over a used Q hands the output to whoever already holds its spend. A WALLET told so retries with a fresh key, and looks the old key up, keeping any value it holds."
     },
     {
-      "name": "a split into the same hash twice",
+      "name": "a split into the same note twice",
       "steps": [
-        "split with p2 equal to p1",
+        "swap with two p naming one Q, as its hex h and its cp1",
         "observe the refusal"
       ],
-      "requirement": "a SERVICE MUST refuse a split whose two output hashes are equal - one id cannot carry two notes, so accepting it either destroys the change or double-mints a single id."
+      "requirement": "a SERVICE MUST refuse a swap whose p name one note twice - one Q cannot carry two notes."
     }
   ]
 }

@@ -41,7 +41,7 @@ loopback by default. Treat it as a fixture, because that is all it is.
 ## The grader
 
 **Its full mode spends.** `--note=... --spend` burns the note it is given: it
-rotates it, splits it, merges the halves back, moves the value through a
+swaps it, splits it in three, merges the parts back, moves the value through a
 script-tree note and a key-path note of its own, and prints where the value
 ended up. If the run dies partway, the value is in a spend only that process
 knew, and it is gone. Use a small note. The `--spend` flag exists so this
@@ -63,8 +63,8 @@ anywhere, http only for loopback and `.onion` — applies here, so a grader run
 cannot be redirected onto a plaintext connection carrying a note secret.
 
 **Its spend mode probes adversarial shapes on purpose.** A duplicated `k1`
-(also as one note's preimage and its full `cw1`), a `p1` naming a burned note,
-a split whose `p1` and `p2` name one note, leaves that use tapscript's upgrade
+(also as one note's preimage and its full `cw1`), a `p` naming a burned note,
+a swap whose `p` name one note twice, leaves that use tapscript's upgrade
 hooks, time claims no mint clock should honour, and a `ck1` signed for another
 domain are all sent to the service under grade, expecting atomic refusals. A
 compliant mint refuses and the note is untouched (the grader confirms this

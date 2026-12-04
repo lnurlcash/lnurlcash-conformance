@@ -7,7 +7,7 @@ import {
   gradeNote,
   gradeRegistration,
   invoiceAmountMsat,
-  parseAdvertisedMintFee,
+  readFees,
   resolveMint
 } from './index.mjs'
 
@@ -18,6 +18,7 @@ const value = name => args.find(a => a.startsWith(`--${name}=`))?.slice(name.len
 const noteArg = value('note')
 const paidArg = value('paid')
 const prArg = value('pr')
+const creditArg = value('credit')
 const preimageArg = value('preimage')
 
 if (positional.length === 0 && !noteArg) {
@@ -26,6 +27,7 @@ if (positional.length === 0 && !noteArg) {
   lnurlcash-conform <mint>                          read-only checks
   lnurlcash-conform <mint> --note=<url> --paid=<msat>   + the minted-value check
   lnurlcash-conform <mint> --note=<url> --pr=<invoice>  same, paid amount from the invoice
+  lnurlcash-conform <mint> --note=<url> --paid=<msat> --credit=<msat>  same, held to the quoted credit
   lnurlcash-conform <mint> --note=<url> --preimage=<hex> + the bound-mint checks
   lnurlcash-conform <mint> --note=<url> --spend         + the full mutating checks
   lnurlcash-conform <address> --address              grade a cx1-registered address
@@ -37,24 +39,25 @@ payRequest URL.
 --address says the target is a LUD-26 Lightning Address with a cx1
 registered against it, not a mint payLink. Such an address mints into its
 share's next unused key, so it must not set commentAllowed and must take a
-plain LUD-16 payment; it carries mint@'s withdrawLink and Mint fees, and a
-+tag pays it too. Without this flag the payLink rules apply, which require
+plain LUD-16 payment; it carries mint@'s lnurlcash object, and a +tag pays
+it too. Without this flag the payLink rules apply, which require
 every quote to name its note. Declared rather than detected: a mint that
 unsafely falls back to a preimage-keyed note looks the same before
 settlement, so --address takes the operator's word for it. Use it on an
 address you control or trust.
 
 --register registers a throwaway username on the mint with a share only the
-grader holds, probes every refusal LUD-26 requires, updates it to a second
-share and unregisters it. The cx1s it used are spent for good - LUD-26
-never accepts the same key twice - and hold nothing. Against a mint that
-charges an address fee (a third value of Mint fees) the registration stays
-held on an invoice the grader does not pay: the invoice is held to the
-advertised fee, and the update and unregister checks are skipped.
+grader holds, probes every refusal LUD-26 requires, checks the cx1 lookup,
+updates it to a second share and unregisters it. The cx1s it used are spent
+for good - LUD-26 never accepts the same key twice - and hold nothing.
+Against a mint that answers the registration with an address-fee invoice
+the registration stays held on an invoice the grader does not pay, and the
+update and unregister checks are skipped.
 
 --paid/--pr name what the note's mint invoice was paid at, and require the
-note to be freshly minted and never rotated: the check compares its value
-against the LUD-25 fee formula. It is read-only.
+note to be freshly minted and never swapped: the check holds its value to
+the credit the invoice quoted (--credit), or without one to at least what
+the advertised lnurlcash.fees give. It is read-only.
 
 --preimage names the payment preimage of the invoice that minted the note,
 for a mint advertising mintToHash and a note minted against a hash you chose
@@ -83,8 +86,7 @@ if (positional[0]) {
   }
 }
 
-const mintFee =
-  pay && typeof pay.metadata === 'string' ? parseAdvertisedMintFee(pay.metadata) : null
+const mintFee = pay ? readFees(pay) : null
 
 let paidMsat = null
 if (paidArg !== undefined) {
@@ -98,7 +100,7 @@ if (paidArg !== undefined) {
 }
 
 if (noteArg && paidMsat !== null) {
-  await gradeMintedValue(noteArg, report, {mintFee, paidMsat})
+  await gradeMintedValue(noteArg, report, {mintFee, paidMsat, credit: creditArg === undefined ? null : Number(creditArg)})
 }
 
 if (noteArg && preimageArg !== undefined) {
@@ -114,10 +116,9 @@ if (noteArg) {
     report.skip('note checks', 'pass --spend to run them - they burn the note')
   } else {
     console.log('running the mutating checks - this spends the note given\n')
-    // knowing the advertised fee makes the conservation checks exact
-    const options = pay && typeof pay.metadata === 'string' ? {mintFee} : {}
-    // and knowing which keys the mint has signed under keeps a note issued
+    // knowing which keys the mint has signed under keeps a note issued
     // before a signing-key rotation from grading as a bad signature
+    const options = {}
     const previousPubkeys = pay?.mintAddress?.previousPubkeys
     if (Array.isArray(previousPubkeys)) options.previousPubkeys = previousPubkeys
     finished = await gradeNote(noteArg, report, options)

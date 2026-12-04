@@ -11,31 +11,33 @@ Plain JSON in vectors/, loadable from any language, listed in
 vectors/index.json:
 
 cash-derivation.json LUD-25 m/139' note secrets, plus BIP-32 vector 1
-spec-vectors.json    luds' own 25-vectors.json and 26-vectors.json as lud25/lud26, same shape,
-                     every value checked against a copy of the luds files: a timelocked
-                     note, domain canonicalisation, fees, a transcript, descriptors
+spec-vectors.json    luds' own 25-vectors.json and 26-vectors.json (luds 67fbf61) as
+                     lud25/lud26, same shape, every value checked against a copy of the luds
+                     files: cs1 amount parsing, bearer time claims, a timelocked note, a
+                     4-leaf script tree, domain canonicalisation, fees and swaps, LUD-25
+                     and LUD-26 transcripts, descriptors, tagged-hash proofs
 spends.json          the taproot model: bearer notes, ck1 per domain, a 3-leaf tree and its
                      verdicts, a CHECKSIG leaf's sighash, time claims, leaf policy, bad cw1s
 part2.json           LUD-26 key-path notes: BIP-32 wallet/change/share keys under
                      S = m/139'/d1..d4, cp1, ck1=Q||BIP340 sig over the domain-bound
-                     sighash, timed 69-byte cs1 over domain, hex(Q) and t, 65-byte cx1, register/update/
-                     unregister proofs; legacy = the superseded tweaks, for sweeping only
+                     sighash, timed 69-byte cs1 over domain, hex(Q) and t, 65-byte cx1, tagged-hash
+                     register/update/unregister proofs; legacy = the superseded tweaks, for sweeping only
 bech32.json          LUD-01 encoding
 url-admission.json   which URLs may be fetched (https, or http to loopback/.onion)
 input-resolution.json bech32, LUD-17, Lightning Address, bare domain
 note-url.json        parsing/building note URLs
-fees.json            fee advertisement, application (rounded down to whole sats), gross-up, overflow case
+fees.json            reading lnurlcash.fees, the quoted credit (whole msat), gross-up, overflow case
 bolt11.json          amount extraction, invoice equality
-callbacks.json       exact query per operation
+callbacks.json       a melt's GET query, a swap's POST body
 responses.json       classifying replies incl. ambiguous outcomes
 withdraw-info.json   the informational GET
-pay-request.json     minting, LUD-11, LUD-21
+pay-request.json     the mint payRequest's lnurlcash object, mint requests, credit, LUD-11, LUD-21
 payment-request.json lnurlcashreq1: asking another holder for value
 settle-for-value.json the decision table for taking a note as payment
-retried-mutation.json what makes a repeat a retry, not a double-spend
+retried-mutation.json what makes a repeated swap, melt or mint request a retry
 mint-to-hash.json    naming the note you are buying: h on the pay callback
 nostr-seed.json      EXTENSION: key-path branch from a Nostr key, HMAC-SHA256(key, "LNURLcash/nostr-seed")
-lifecycle.json       behavioural scenarios
+lifecycle.json       note states, their transitions, behavioural scenarios
 threat-suite.json    transport/exposure scorecard, options vs attacks (non-normative)
 
 ## Mock mint
@@ -59,15 +61,17 @@ slowMs, sunset, baseFeeMsat, feePpm, verify=false, withdrawLinkForm=lnurlw
 LUD-25 says since luds fd80cdd; graded as a warning). luds fd80cdd:
 certificateTime=none|future|unsigned, goneAtInfo=error, unknownReason=<text>,
 payRequestMintPubkey=false, noteInfoPayLink=false, noStore=false,
-verifyByPaymentHash, acceptsSubSatSplit, msatExactCredit. The taproot rules: leafVersionUnchecked, opSuccessUnchecked,
+verifyByPaymentHash. luds 3751008 to 67fbf61: shape=flat, feesAdvertised=false,
+quotesCredit=false, creditRoundedToSat, extraFeeMsat=N, creditBelowQuote=N,
+chargesSwapFees, refusesMsatAmounts, swapsByGet, noSwapCors,
+pendingQuote=issued, quoteRetry=fresh, underscoreMint=false. The taproot rules: leafVersionUnchecked, opSuccessUnchecked,
 ignoresTimeClaims (true, or blockHeight/future/blockCount/relative),
 refusesLocktimes, unverifiedCk1, infoSkipsVerification, replayMatchesStrings,
-alreadyInUseReason=<text>, refusesCp1Outputs, acceptsOffCurveCp1,
-acceptsMissingP2.
+alreadyInUseReason=<text>, refusesCp1Outputs, acceptsOffCurveCp1.
 
-retriedMutation=replay is the default (a repeat of a mutation, matched on the
-notes it names, gets the original success back instead of "already spent");
-'refuse' is the non-compliant fixture.
+retriedMutation=replay is the default (a repeat of a swap or melt, matched on
+the notes it names, gets the original success back instead of "already in
+use"); 'refuse' is the non-compliant fixture.
 
 mintToHash=true (the pay callback takes an optional h - 64 lowercase hex,
 sha256 of a WALLET-chosen secret, the same thing h means on the withdraw
@@ -107,33 +111,44 @@ softly: a mint publishing none of them loses nothing, a published field of
 the wrong shape warns, and a signature under a key the mint publishes in
 previousPubkeys is accepted as its own.
 
---spend grades LUD-25 as of luds fd80cdd. Besides the rotate, split, merge,
-retry and refusal checks it moves the value through a three-leaf script tree
+--spend grades LUD-25 as of luds 67fbf61: a swap is one form-encoded POST
+(k1 repeated, p repeated, one fewer amount than p), free, answered with c as
+an array, one cs1 per p; a GET without pr and a POST with pr are refused.
+Besides the rotate, three-way split, merge, retry and refusal checks it moves
+the value through a three-leaf script tree
 (a hashlock at leaf version 0xc0, the same at 0xc2, a hashlock with
 OP_SUCCESS80) and a key-path note, and requires: the 0xc2 and OP_SUCCESS
 leaves refused; block-height, future, block-count and unelapsed relative time
 claims refused and a past locktime accepted; a ck1 for another domain refused
 at the callback and the informational GET; the right-domain ck1 accepted; a
-p1 naming a burned note refused as exactly "already in use"; a retry respelt
-(preimage vs full cw1, h vs cp1) replayed; a spent note worth 0 with no c at
+p naming a burned note, and a mint comment naming a used one, refused as
+exactly "already in use"; a retry respelt (preimage vs full cw1, h vs cp1)
+replayed, a reordered one "already in use"; a spent note worth 0 with no c at
 the informational GET and "already in use" at the callback; an uncredited one
-exactly "unknown note"; mintPubkey and payLink on the withdrawRequest; split
-amounts in whole sats. A missing cs1 fails (MUST); so does a cs1 not over
-hex(Q), one without t, or one with t ahead of the grader's clock.
-Certificates are read from c and c2 only; a mint sending only the pre-50d740a
-sig/sig2 is graded uncertified (fails), and one sending both names passes.
-Value always comes home.
+exactly "unknown note"; lnurlcash.mintPubkey, lnurlcash.fees (the mint
+payRequest's) and payLink on the withdrawRequest; amounts in whole msat, swaps
+conserving value exactly, a last p under 1000 msat "insufficient value". A
+missing cs1 fails (MUST); so does a cs1 not over hex(Q), one without t, or one
+with t ahead of the grader's clock. Value always comes home.
 
+The read-only grade also wants lnurlcash.{withdrawLink, mintPubkey, fees} on
+the mint payRequest, lnurlcash.credit on every mint invoice (never below what
+fees give), "insufficient value" under 1000 msat, a retried mint request
+answered with its invoice and another for the same Q refused "pending", a k1
+at the pay callback refused, and the mint payRequest at mint@ and _@ (warns).
 --address grades a LUD-26 registered Lightning Address: no commentAllowed,
-a plain payment with no comment, mint@'s withdrawLink and Mint fees, +tag
-paying the same share; a published cx1 or text/cpub hint warns.
---register (mutating) registers a throwaway username: "unknown user" while
-free, CORS preflight and ACAO * on POST/PUT/DELETE, proofs bound to key,
-domain and cx1, mint and <name>+<tag> refused, "already registered",
-"cx1 already used" by x(P), PUT needing sig and newsig, "unknown user" for a
-PUT on a free name, DELETE by the key on file only, a cx1 never accepted
-again. With an advertised address fee the pr must not exceed it, the address
-stays unpublished, and the update/unregister half is skipped.
+a plain payment quoting its credit, mint@'s lnurlcash object, +tag paying the
+same share; a published cx1 or text/cpub hint warns.
+--register (mutating) registers a throwaway username: mint@ and _@ serve the
+mint payRequest, "unknown user" while free (GET, PUT, DELETE), CORS preflight
+and ACAO * on POST/PUT/DELETE, the cx1 check (unknown cx1, the username, cx1
+already used), tagged-hash proofs bound to key, domain and cx1, mint, _ and
+anything outside a-z0-9-_. refused, a repeated POST a retry, "already
+registered", "cx1 already used" by x(P), a mint comment naming the share's
+next keys refused, PUT needing sig and newsig and replaying its retry, DELETE
+by the key on file only and "unknown user" on a repeat, a cx1 never accepted
+again. A registration answered with a pr is held: the address stays
+unpublished, and the update/unregister half is skipped.
 
 ## Notes and spends, canonically (luds 6e865b1, keys per 50d740a)
 
@@ -146,8 +161,8 @@ cw1      u32 locktime || u32 sequence || (u16 len || item)* over the leaf
 bearer   leaf a8 20 <h> 87 (OP_SHA256 <h> OP_EQUAL), version 0xc0, internal key
          BIP-341's NUMS point
          H = 50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0;
-         64 hex in a k1 slot = the preimage, in a cp1 slot (comment, p1, p2,
-         ?p=) = h
+         64 hex in a k1 slot = the preimage, in a cp1 slot (comment, p, ?p=)
+         = h
 sighash  tagged_hash("TapSighash", 0x00 || SigMsg), SIGHASH_DEFAULT, input 0 of:
          nVersion 2; prevout (tagged_hash("LNURLcash/mint", domain), 0); empty
          scriptSig; nSequence as claimed (0xffffffff for a key path); one
@@ -156,12 +171,14 @@ sighash  tagged_hash("TapSighash", 0x00 || SigMsg), SIGHASH_DEFAULT, input 0 of:
 domain   the mint's lowercase hostname: no scheme, no port
 leaves   refuse leaf version != 0xc0 and any OP_SUCCESSx outside pushed data
 derive   LUD-26, plain BIP-32: S = m/139'/d1/d2/d3/d4 (LUD-05's steps over the
-         domain, no port); wallet S/a'/0/i (mint, rotate, merge, a split's p1),
-         change S/a'/1/i (a split's p2), share S/a'/2/n' exported as
-         cx1 = bech32m("cx", chainCode || P compressed), its notes
-         S/a'/2/n'/i by CKDpub. sk = the BIP-32 key, Q = x(sk·G). A share's
-         own key signs sha256("LNURLcash:register:<domain>:<username>:<cx1>"),
-         update (by the key on file, over the new cx1) and unregister.
+         domain, no port); wallet S/a'/0/i (every note minted or swapped into
+         but change), change S/a'/1/i (the last p of a swap with several p),
+         share S/a'/2/n' exported as cx1 = bech32m("cx", chainCode || P
+         compressed), its notes S/a'/2/n'/i by CKDpub. sk = the BIP-32 key,
+         Q = x(sk·G). A share's own key signs BIP-340 over
+         tagged_hash("LNURLcash/register", "<domain>:<username>:<cx1>"),
+         LNURLcash/update (by the key on file, over the new cx1) and
+         LNURLcash/unregister ("<domain>:<username>").
          The tweak schemes before luds a6c4652 are in part2.json's legacy
 time     nLockTime 0, or a Unix time (>= 500000000) not in the future;
          nSequence with bit 31 set, or bit 22 set and (low 16 bits * 512 s)
@@ -177,12 +194,14 @@ digest  = sha256(sha256("Lightning Signed Message:" + message))
 sig     = 65 bytes, r || s || recovery_id (wire format)
 cs1     bech32m, hrp "cs" + BOLT-11 amount (cs10n = 1000 msat), over sig || u32be(t), 69 bytes
 pubkey  = mintPubkey, 33-byte compressed, hex
-wire    JSON "c" (and "c2" for a split's change) on the informational GET and
-        every rotate, split or merge; note URL ...?k1=<spend>&c=<cs1>. These
-        were sig, sig2 and &sig= before luds 50d740a
-fees    "Mint fees: <base_msat>,<ppm>[,<address_fee_msat>]" anywhere in the
-        text/plain entry; values end at whitespace; base a multiple of 1000;
-        the credit is rounded down to whole sats (fees.json)
+wire    lnurlcash.c on the informational GET of an outstanding note; "c": [cs1,
+        ...] on every swap, the i-th for the i-th p; note URL
+        ...?k1=<spend>&c=<cs1>
+fees    lnurlcash.fees = {"base_msat", "ppm"} on the mint payRequest and the
+        withdrawRequest, the same in both; every mint invoice quotes
+        lnurlcash.credit, at least amount - base - floor(amount*ppm/1e6),
+        whole msat, refused "insufficient value" under 1000 msat. Swaps are
+        free; a melt pays exactly the note's value (fees.json)
 
 Recover from digest with NO further hashing (prehash off). Verifiers MUST
 also accept recovery_id || r || s. Library layouts differ:
@@ -202,9 +221,9 @@ amount * 1000 msat exactly. Refusal reasons are enumerated in the vector.
 ## Settling a note for value, in order
 
 host in acceptedMints -> ask the mint (spent/pending surface here) ->
-signature when required -> value >= price -> rotate. The rotate is LAST:
+signature when required -> value >= price -> swap. The swap is LAST:
 it is the settlement and the double-spend check in one call, and a server
-that rotates before comparing the amount has taken the money and refused
+that swaps before comparing the amount has taken the money and refused
 the request. Full table in settle-for-value.json.
 
 ## Naming the note you are buying
@@ -238,21 +257,23 @@ docs/BOUND-MINT-RECEIPTS.md.
 
 ## The retried mutation
 
-Every mutation is a GET, and HTTP stacks retry a GET on a dropped
-connection, so a SERVICE sees the same request twice with its inputs
-burned the second time. Answering "already spent" makes the holder discard
-the only copy of a spend the SERVICE really did mint against. The same
-request = the same SET of notes burned + same p1 + same p2 + same amount,
-compared as the Qs they decode to, never the strings (one note has several
-spellings: preimage or full cw1, h or cp1). Anything else naming a burned
-input is a double-spend and keeps today's refusal, so no oracle appears.
-Provenance is recorded, not inferred. The replay is a READ: nothing burns,
-nothing mints, the same certificates come back. A MUST: the grader fails a
-mint that refuses it. Table in retried-mutation.json.
+A WALLET that never heard an outcome sends the same request again, so a
+SERVICE sees it twice with its inputs burned the second time. Answering
+"already in use" makes the holder discard the only copy of a spend the
+SERVICE really did mint against. The same swap = the same SET of notes
+burned + the same p and amounts in the same order, compared as the Qs they
+decode to, never the strings (one note has several spellings: preimage or
+full cw1, h or cp1). The same melt = the same Q and pr, unless it failed. The
+same mint request = the same payRequest, Q and amount as an open invoice.
+Anything else naming a burned input or a used p is "already in use", so no
+oracle appears. Provenance is recorded, not inferred. The replay is a READ:
+nothing burns, nothing mints, one certificate per p comes back. A MUST: the
+grader fails a mint that refuses it. Table in retried-mutation.json.
 
 ## Fee arithmetic
 
-apply(gross, fee) = max(0, gross - base - floor(gross*ppm/1e6))
+apply(gross, fee) = gross - base - floor(gross*ppm/1e6), whole msat; under
+1000 msat a mint is refused "insufficient value"
 Compute the proportional term as floor(gross/1e6)*ppm + floor((gross%1e6)*ppm/1e6):
 a direct multiply overflows u64 at realistic amounts (2.1e15 msat * 999999 ppm).
 grossUp(net, fee) = the SMALLEST gross where apply(gross) == net. Use binary

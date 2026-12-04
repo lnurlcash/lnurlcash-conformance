@@ -46,25 +46,25 @@ for (const c of lud25.certificates.cases) {
 | File | Covers |
 | --- | --- |
 | `cash-derivation.json` | LUD-25's seed-recoverable note secrets under `m/139'`, with BIP-32's own vector 1 |
-| `spec-vectors.json` | lnurl/luds' own `25-vectors.json` and `26-vectors.json`, rebuilt from the primitives in their exact shape as `lud25` and `lud26`: key-path spends with every `SigMsg` field, timed domain-bound certificates, a bearer note from `h` to `cw1`, a timelocked note, `domain` canonicalisation, mint fees, a transcript of every operation, LUD-26 derivation of wallet, change and share notes with their descriptors, and register/update/unregister proofs |
+| `spec-vectors.json` | lnurl/luds' own `25-vectors.json` and `26-vectors.json`, rebuilt from the primitives in their exact shape as `lud25` and `lud26`: key-path spends with every `SigMsg` field, timed domain-bound certificates and `cs1` amount parsing, a bearer note from `h` to `cw1` with the time claims SERVICE judges, a timelocked note, a four-leaf script tree, `domain` canonicalisation, fees and swaps, a transcript of every operation, LUD-26 derivation of wallet, change and share notes with their descriptors, tagged-hash register/update/unregister proofs and two refused ones, and a LUD-26 transcript |
 | `spends.json` | the unified taproot model: bearer notes, `ck1`s across domains, a three-leaf script tree with its control blocks and verdicts, a `CHECKSIG` leaf's script-path sighash, time claims, leaf policy, malformed `cw1`s and the short forms |
 | `part2.json` | LUD-26 key-path notes: plain BIP-32 wallet, change and share keys under `S = m/139'/d1..d4`, every note's domain-bound `ck1`, share notes from the 65-byte `cx1` alone, domain-bound `cs1` certificates, register/update/unregister proofs, and the superseded tweak schemes a wallet still sweeps |
 | `bech32.json` | LUD-01 encoding, round trips, corrupted checksums |
 | `url-admission.json` | which URLs may be fetched, and why `data:` must never be |
 | `input-resolution.json` | bech32, LUD-17, Lightning Addresses, bare domains |
 | `note-url.json` | parsing and building note URLs, secret casing, stale signatures |
-| `fees.json` | fee advertisement, application, gross-up minimality, overflow |
+| `fees.json` | reading `lnurlcash.fees`, the credit a mint quotes, gross-up minimality, overflow |
 | `bolt11.json` | amount extraction, invoice equality, preimage shape |
-| `callbacks.json` | the exact query each operation puts on the wire |
+| `callbacks.json` | a melt's GET query and a swap's POST body, exactly |
 | `responses.json` | classifying every reply, including the ambiguous ones |
 | `withdraw-info.json` | the informational GET, and what makes a response invalid |
-| `pay-request.json` | minting, LUD-11 disposable, LUD-21 verify |
+| `pay-request.json` | the mint payRequest and its `lnurlcash` object, mint requests and their refusals, quoted `credit`, LUD-11 disposable, LUD-21 verify |
 | `payment-request.json` | `lnurlcashreq1`: one holder asking another for value |
 | `settle-for-value.json` | the decision table a server works through to take a note as payment |
-| `retried-mutation.json` | what makes a repeated mutation a retry rather than a double-spend |
+| `retried-mutation.json` | what makes a repeated swap, melt or mint request a retry rather than a double-spend |
 | `mint-to-hash.json` | additive `mintToHash` compatibility and optional bound LUD-21 receipts; not baseline LUD-25 |
 | `nostr-seed.json` | a key-path address branch rooted in a Nostr identity key, for a holder with no BIP39 words (heartwood-esp32, lnurlcash-kit), with domain-bound `ck1`s; an extension, not LUD-25 |
-| `lifecycle.json` | behavioural requirements, as scenarios to drive |
+| `lifecycle.json` | the note states and their transitions, and behavioural requirements as scenarios to drive |
 | `threat-suite.json` | the transport/exposure scorecard — candidate spec options against fixed attacks (non-normative) |
 
 Regenerate with `npm run generate`; check them with `npm test`, which
@@ -101,23 +101,33 @@ must survive:
 | `--certificateTime=none\|future\|unsigned` | certifies in the 65-byte form without `t`, an hour ahead of the clock, or with a `t` the signature does not cover |
 | `--goneAtInfo=error` | answers a burned or mid-melt note at the informational GET with an error, as before luds `fd80cdd`, rather than a `withdrawRequest` worth `0` |
 | `--unknownReason=<text>` | answers an uncredited note with some reason other than LUD-25's exact `unknown note` |
-| `--payRequestMintPubkey=false` | leaves `mintPubkey` off the mint payRequest |
+| `--payRequestMintPubkey=false` | leaves `lnurlcash.mintPubkey` off the mint payRequest |
+| `--shape=flat` | spells LUD-25's fields at the top level with a `Mint fees:` metadata token, as before luds `3751008`, rather than in one `lnurlcash` object |
+| `--feesAdvertised=false` | advertises no `lnurlcash.fees` |
+| `--quotesCredit=false` | quotes no `lnurlcash.credit` with its mint invoices |
+| `--creditRoundedToSat` | rounds the credit down to whole satoshis, as luds `fd80cdd` had it, below what its fees promise |
+| `--extraFeeMsat=N` | quotes and credits N msat less than its fees give |
+| `--creditBelowQuote=N` | credits N msat less than the invoice quoted |
+| `--chargesSwapFees` | charges swaps the base-fee algebra from before luds `9f2f8b5`; swaps are free |
+| `--refusesMsatAmounts` | refuses a swap amount that is not whole satoshis; amounts are whole msat since luds `67fbf61` |
+| `--swapsByGet` | takes a swap sent by GET, as before luds `bea9255` |
+| `--noSwapCors` | answers a swap's POST without `Access-Control-Allow-Origin: *` |
+| `--pendingQuote=issued` | issues a second invoice for a `Q` an open one names, rather than refusing it `pending` |
+| `--quoteRetry=fresh` | answers a retried mint request with a new invoice rather than the open one |
+| `--underscoreMint=false` | serves the mint payRequest at `mint@` only, not at `_@` (LUD-26) |
 | `--noteInfoPayLink=false` | leaves LUD-19 `payLink` off the `withdrawRequest` |
 | `--noStore=false` | answers the withdraw endpoint and callback without `Cache-Control: no-store` (warns) |
 | `--verifyByPaymentHash` | names `verify` URLs by the invoice's payment hash, which anyone holding the invoice knows |
-| `--acceptsSubSatSplit` | accepts a split amount that is not whole satoshis |
-| `--msatExactCredit` | credits the msat-exact amount instead of rounding it down to whole satoshis |
-| `--serverGeneratedSecrets` | hands back a secret it generated: the exposure `p1`/`p2` exist to close |
+| `--serverGeneratedSecrets` | hands back a secret it generated: the exposure `p` exists to close |
 | `--meltNeverSettles` | holds every melt in flight, so notes stay `pending` |
 | `--meltAlwaysFails` | fails every payment, restoring the note |
 | `--slowMs=N` | delays every response |
 | `--sunset` | refuses anything that grows its liabilities |
 | `--baseFeeMsat=N --feePpm=N` | advertises and withholds a mint fee |
-| `--roundFeeToSat` | rounds the withheld fee up to a whole sat, as lnurl-mint does: for a whole-satoshi payment, the same note as the rounded-down credit |
 | `--verifyLeaksEarly` | serves a preimage before settlement, falsely claiming payment proof before payment happened |
-| `--retriedMutation=refuse` | deliberately answers an identical mutation retry as already spent instead of replaying its original success |
-| `--replayMatchesStrings` | matches a retry on the raw `k1`/`p1`/`p2` strings, so the same spend spelt another way is refused as already spent |
-| `--alreadyInUseReason=<text>` | refuses a `p1`/`p2` naming a note already in use with some reason other than LUD-25's exact `already in use` |
+| `--retriedMutation=refuse` | deliberately answers a retried swap or melt as already spent instead of returning its original success |
+| `--replayMatchesStrings` | matches a retry on the raw `k1` and `p` strings, so the same spend spelt another way is refused as already spent |
+| `--alreadyInUseReason=<text>` | refuses a `p` or mint comment naming an outstanding or burned note with some reason other than LUD-25's exact `already in use` |
 | `--leafVersionUnchecked` | accepts a leaf version other than `0xc0`, as consensus alone would |
 | `--opSuccessUnchecked` | accepts a leaf carrying an `OP_SUCCESSx` opcode |
 | `--ignoresTimeClaims[=rule,...]` | ignores a script path's time claim: every rule, or `blockHeight`, `future`, `blockCount`, `relative` |
@@ -158,15 +168,15 @@ conforming default explicit. Optional fields stay absent unless requested:
 | Flag | What it does |
 | --- | --- |
 | `--verify=false` | provides no LUD-21 endpoint at all, rather than merely leaving it unadvertised. A melt MUST carry `verify` since luds `fd80cdd`, so this is a mint wallets cannot follow a melt on |
-| `--withdrawLinkForm=lnurlw` | spells `withdrawLink` as `lnurlw://host/w` instead of the plain `https://host/w`. Since luds `fd80cdd` `withdrawLink` is the `https://` URL, so the grader warns, but a client still has to take both |
+| `--withdrawLinkForm=lnurlw` | spells `lnurlcash.withdrawLink` as `lnurlw://host/w` instead of the plain `https://host/w`. Since luds `fd80cdd` it is the `https://` URL, so the grader warns, but a client still has to take both |
 | `--name --description --contact --tosUrl --motd --version` | mint info on the experimental discovery endpoint: who runs this, how to reach them, the terms, and what the operator wants holders to know today |
-| `--baseFeeMsat --feePpm` | also publishes `fees: {baseFeeMsat, feePpm}` on that endpoint, the structured twin of the fee line in the payRequest metadata |
+| `--baseFeeMsat --feePpm` | also publishes `fees: {baseFeeMsat, feePpm}` on that endpoint, the twin of `lnurlcash.fees` |
 | `--stats` | serves `GET /stats`: what the mint owes, what is in flight, what the node holds, and the coverage between them |
 | `--localBalanceMsat=N` | what the node behind a stats-publishing mock claims to hold, so a mock can be told to look under-covered |
 | `--previousPubkeys=a,b` | keys this mint has signed under before, so notes issued before a rotation still verify. Not a LUD-25 field: the spec carried it briefly and dropped it on 2026-09-04. Graded for shape where a mint offers it, never asked for |
 | `--previousPrivateKey=<hex>` | an old signing key the mock still holds. Its public half joins `previousPubkeys` on its own |
 | `--signWithPreviousKey` | issues every note under that old key while still advertising the new one: the mid-rotation state a mint passes through when the advertisement moves before the signer |
-| `--retriedMutation=replay` | answers a byte-identical repeat of a mutation with the original success. This is the conforming default; use `refuse` only as an adversarial fixture |
+| `--retriedMutation=replay` | answers a retried swap or melt with the original success. This is the conforming default; use `refuse` only as an adversarial fixture |
 | `--hashLookup=false` | models an older SERVICE with no lookup by `p`, which LUD-25 now makes a MUST |
 | `--mintToHash` | accepts `h` alongside the mandatory identical comment and enables the additive quote/receipt fields. Off by default; baseline comment-bound minting remains on |
 | `--mintReceipt` | with `--mintToHash`, adds the optional quote commitment and signed LUD-21 settlement receipt |
@@ -198,14 +208,18 @@ signing key and the rest under the new.
 npx lnurlcash-conform mint@example.com
 ```
 
-Read-only by default: resolves the payRequest, checks the `withdrawLink`
-(either legal spelling, and the report says which one the mint uses),
-the fee advertisement, invoice amounts, mandatory `commentAllowed: 64`,
-pre-invoice rejection of missing or malformed mint comments (a `cp1` whose
-key is not on the curve among them), `mintPubkey` on the mint payRequest, a
-LUD-21 `verify` URL that does not carry the invoice's payment hash, an
-unknown note answered exactly `unknown note`, and the experimental mint
-address.
+Read-only by default: resolves the payRequest and checks its `lnurlcash`
+object (luds `3751008`): `withdrawLink` (either legal spelling, and the report
+says which one the mint uses, on the domain it is served at), `mintPubkey` and
+`fees`; a mint invoice for the amount asked, quoting a `credit` at least what
+the fees give; `insufficient value` for a mint that would credit under 1000
+msat; mandatory `commentAllowed: 64` and pre-invoice rejection of missing or
+malformed mint comments (a `cp1` whose key is not on the curve among them); a
+retried mint request answered with its invoice, and a second invoice for the
+same note refused `pending`; a `k1` at the pay callback refused; a LUD-21
+`verify` URL that does not carry the invoice's payment hash; an unknown note
+answered exactly `unknown note`, by `p` and by `k1`; the mint payRequest at
+`mint@` and `_@` (LUD-26, warns); and the experimental mint address.
 
 Current LUD-25 minting is always comment-bound. The wallet names the note it
 is buying as `comment=cp1<Q>`, or as a bearer note's hex `h`, and the payment
@@ -239,38 +253,38 @@ npx lnurlcash-conform mint@example.com --register   # registration, update, unre
 
 `--address` grades a `cx1`-registered Lightning Address by LUD-26's rules
 instead of the payLink's: no `commentAllowed`, a plain LUD-16 payment taken
-with no comment, `mint@`'s `withdrawLink` and `Mint fees`, a `+tag` paying the
-same share, and no `cx1` published where a payer can read it (the retired
-`text/cpub` hint warns). It is declared, not detected: a mint that falls back
-to a preimage-keyed note looks the same before settlement.
+with no comment and quoting its `credit`, `mint@`'s `lnurlcash` object, a
+`+tag` paying the same share, and no `cx1` published where a payer can read it
+(the retired `text/cpub` hint warns). It is declared, not detected: a mint that
+falls back to a preimage-keyed note looks the same before settlement.
 
-`--register` mutates. It registers a throwaway username with a share only the
-runner holds and checks `"unknown user"` while it is free, the CORS preflight
-for PUT and DELETE and `Access-Control-Allow-Origin: *` on every mutation,
-refusal of proofs that do not bind the `cx1`'s key, the domain and the `cx1`,
-refusal of `mint` and `<name>+<tag>`, `"already registered"` for a taken
-username, and `"cx1 already used"` for any `x(P)` accepted before, under
-another chain code and parity too. It then updates the username to a second
-share (refusing a PUT missing either proof, and an update for an unknown
-username) and unregisters it (refusing a proof by a key no longer on file),
-and checks that the first `cx1` is never accepted again. Where `mint@`
-advertises an address fee (`Mint fees: <base>,<ppm>,<address_fee_msat>`), the
-registration must come back with a `pr` no larger than it and the address must
-stay unpublished; the runner does not pay it, so the update and unregister
-half is skipped. A registration answered with a `pr` when no fee is
-advertised fails.
+`--register` mutates. It checks the mint payRequest at `mint@` and `_@`, then
+registers a throwaway username with a share only the runner holds and checks
+`"unknown user"` while it is free (to GET, PUT and DELETE alike), the CORS
+preflight for PUT and DELETE and `Access-Control-Allow-Origin: *` on every
+mutation, the `cx1` check at `mint@?cx1=` (`unknown cx1`, then the username,
+then `cx1 already used`), refusal of proofs that do not bind the `cx1`'s key,
+the domain and the `cx1` under BIP-340's tagged hash (luds `139c239`), refusal
+of `mint`, `_` and any username outside `a-z0-9-_.`, a repeated registration
+answered as a retry, `"already registered"` for a taken username, and
+`"cx1 already used"` for any `x(P)` accepted before, under another chain code
+and parity too. It then refuses a mint comment naming the share's next keys,
+updates the username to a second share (refusing a PUT missing either proof,
+and replaying a repeated PUT) and unregisters it (refusing a proof by a key no
+longer on file, and answering a repeat `"unknown user"`), and checks that the
+first `cx1` is never accepted again. A registration answered with a `pr` is
+held on an address fee: the address must stay unpublished and `"unknown
+user"` to PUT and DELETE, and since the runner does not pay it, the update and
+unregister half is skipped.
 
 One check needs a real payment, which the runner cannot make on its own.
-Given a freshly minted, never-rotated note and what its mint invoice was
-paid at, it compares the note's value against the advertised fee:
-
-Since luds `fd80cdd` the credit is the formula rounded down to whole
-satoshis. A fee ceilinged to a whole sat, as lnurl-mint charges it, gives the
-same note for a whole-satoshi payment; an msat-exact credit is too large and
-fails, as does a mint taking more than it advertised.
+Given a freshly minted, never-swapped note and what its mint invoice was
+paid at, it holds the note to the `credit` the invoice quoted (`--credit`),
+which a SERVICE MUST credit exactly, or without one to at least what the
+advertised fees give, in whole millisatoshis (luds `67fbf61`):
 
 ```bash
-npx lnurlcash-conform mint@example.com --note='lnurlw://...?k1=...' --paid=500000
+npx lnurlcash-conform mint@example.com --note='lnurlw://...?k1=...' --paid=500000 --credit=498500
 # or --pr=<the mint invoice>, when it carries an amount
 ```
 
@@ -292,33 +306,38 @@ npx lnurlcash-conform mint@example.com --note='lnurlw://...?k1=...' --spend
 
 It burns the note it is given and prints where the value ended up. The
 note's `k1` may be any spend of it: a bearer note's 64-hex preimage, a `ck1`
-or a `cw1`. It grades LUD-25 as of the unified taproot model (luds
-`6e865b1`), where every note is a taproot output key `Q`, as of luds
-`fd80cdd`: certificates are read from `c` and `c2`, every note must carry
-one, and each is the 69-byte `cs1` over `LNURLcash:<domain>:<amount>:<hex(Q)>:<t>`
-with `t` no later than the grader's clock (the report gives its age). A mint
-that also sends the older `sig` and `sig2` is not faulted for it.
+or a `cw1`. It grades LUD-25 as of luds `67fbf61`: every note is a taproot
+output key `Q`; a swap is one form-encoded POST to the callback carrying every
+`k1` to burn, a `p` for every resulting note and one fewer `amount` than `p`,
+and is free; its certificates come back in `c`, an array with one per `p`; a
+withdrawRequest carries `lnurlcash.mintPubkey`, `lnurlcash.fees` and
+`lnurlcash.c`; and each certificate is the 69-byte `cs1` over
+`LNURLcash:<domain>:<amount>:<hex(Q)>:<t>` with `t` no later than the grader's
+clock (the report gives its age).
 
 On the note as given it checks that the informational GET is idempotent,
-echoes the queried `k1`, carries `mintPubkey` and LUD-19 `payLink`, and
-ignores the URL's own `amount`; that it and the callback answer `Cache-Control:
-no-store` (warns); that a lookup by `p` answers by the note's `cp1` and by its
-hex `h`, with no `k1` in the reply; that a spent note answers worth `0` with no
-certificate there and `already in use` at the callback, and an unknown one
-`unknown note`; that a rotate with no `p1` and a
-split with no `p2` are refused; that a rotate returns no secret; that split
-and merge conserve value, exactly under LUD-25's fee algebra when the fee is
-known; and that a retried mutation is answered with the original success,
-byte for byte and when the retry spells the same spend (preimage or full
-`cw1`) or the same output (`h` or `cp1`) another way, while a burned note
-cannot be spent again. It probes the shapes a mint must refuse atomically:
-one note named twice in a merge, in the same or two spellings (a careless mint
-counts it twice, minting money from nothing); a `p1` naming the burned note
-it was given, which must be refused as exactly `already in use`; a split
-whose `p1` and `p2` name one note; a split amount that is not whole
-satoshis; a split leaving no change once the base fee comes out (`insufficient
-value`); and the callback replayed as a POST and as an
-OPTIONS preflight, since the mutating endpoint must answer GET only.
+echoes the queried `k1`, carries a `lnurlcash` object with `mintPubkey`, LUD-19
+`payLink` and the same `fees` as the mint payRequest, and ignores the URL's own
+`amount`; that it and the callback answer `Cache-Control: no-store` (warns);
+that a lookup by `p` answers by the note's `cp1` and by its hex `h`, with no
+`k1` in the reply, and an unknown note `unknown note`; that a spent note
+answers worth `0` with no certificate there and `already in use` at the
+callback; that a swap with no `p`, or without exactly one fewer `amount` than
+`p`, is refused; that a swap sent by GET and a melt sent by POST are refused;
+that a rotate returns no secret and answers with CORS; that a mint comment
+naming the note held, or the burned one, is refused `already in use`; that a
+split into three at amounts no whole satoshi divides, and the merge back,
+conserve value to the millisatoshi; that a swap whose last `p` would be worth
+under 1000 msat is refused `insufficient value`; and that a retried swap is
+answered with the original success, also when the retry spells the same spend
+(preimage or full `cw1`) or the same output (`h` or `cp1`) another way, while
+the same split with its `p` reordered is `already in use` and a burned note
+cannot be spent again. It probes the shapes a mint must refuse atomically: one
+note named twice in a merge, in the same or two spellings (a careless mint
+counts it twice, minting money from nothing); a `p` naming the burned note it
+was given, which must be refused as exactly `already in use`; a swap whose `p`
+name one note twice; an oversized swap of notes the mint never held; and an
+OPTIONS request, which must mutate nothing.
 
 Then it moves the value through two notes of its own. The first is a
 three-leaf script tree under an internal key it holds: a bearer hashlock at
@@ -337,10 +356,9 @@ URL's own hostname spends it.
 Every refusal is confirmed to have left the value where it was, and every
 path has a way home (the tree's hashlock leaf, then its key path), so a
 compliant run ends holding a bearer note worth what it started with.
-Certificates are a SHOULD: a missing `cs1` warns, but every `cs1` returned,
-on a mutation or on the informational GET, must verify over `hex(Q)` and the
-note's value, and one over a bearer note's `h` (the pre-taproot message)
-fails. Use a small note. Exit code is non-zero if anything failed.
+Certificates are a MUST: a missing `cs1` fails, and every `cs1` returned, on a
+swap or on the informational GET, must verify over `hex(Q)` and the note's
+value; one over a bearer note's `h` (the pre-taproot message) fails. Use a small note. Exit code is non-zero if anything failed.
 
 **What the grader cannot reach.** It never melts. Melting spends real sats
 against a real mint, which is not something a grading tool may decide to do,

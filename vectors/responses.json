@@ -1,10 +1,10 @@
 {
   "version": 1,
   "spec": "LUD-25 draft (lnurl/luds#301)",
-  "description": "Classifying a SERVICE response. The distinction that matters for funds is definitive-rejection versus ambiguous-outcome: a parsed {\"status\":\"ERROR\"} means the request was processed and refused, while a transport failure, an unparseable body, or a 200 that does not confirm means the mutation MAY have landed - and for rotate/split/merge the WALLET-generated secrets are then the only copy of the outputs, so they must ride the error rather than be discarded. A confirmed mutation missing a signature the output or caller requires is its own outcome: it definitely landed, so the secrets matter more than ever. `op` says which call each case is driven through - a melt is the one mutation with no signature to return.",
+  "description": "Classifying a SERVICE response. The distinction that matters for funds is definitive-rejection versus ambiguous-outcome: a parsed {\"status\":\"ERROR\"} means the request was processed and refused, while a transport failure, an unparseable body, or a 200 that does not confirm means the mutation MAY have landed - and for a swap the WALLET-generated spends are then the only copy of the outputs, so they must ride the error rather than be discarded. A confirmed swap missing a certificate is its own outcome: it definitely landed, so the spends matter more than ever. A swap answers {\"status\": \"OK\", \"c\": [cs1, ...]}, the i-th certificate for the i-th p (luds 3751008). `op` says which call each case is driven through - a melt is the one mutation with no certificate to return.",
   "outcomes": {
     "ok": "the operation is confirmed",
-    "unverifiable": "the mutation is confirmed but an output came back without its cs1 certificate, which a SERVICE MUST return for every note it issues, a bearer note included (luds fd80cdd). The note EXISTS at the output the WALLET disclosed, so keep its secret even while reporting the missing proof",
+    "unverifiable": "the swap is confirmed but an output came back without its cs1 certificate, which a SERVICE MUST return, one per p, a bearer note included. The note EXISTS at the output the WALLET disclosed, so keep its spend even while reporting the missing proof",
     "pending": "this k1 has another operation in flight (a melt); retry shortly",
     "spent": "the SERVICE is authoritative that the note is already burned; a holder may lock it as spent",
     "unknown": "the SERVICE does not recognise this note; surface it, do not silently lock it",
@@ -20,7 +20,7 @@
         "status": "OK"
       },
       "expect": "unverifiable",
-      "why": "every output is owed a cs1 certificate in c, a bearer note included (luds fd80cdd); without one the note it names cannot be verified offline. The note exists at the output the WALLET disclosed"
+      "why": "every output is owed a cs1 certificate in c, a bearer note included; without one the note it names cannot be verified offline. The note exists at the output the WALLET disclosed"
     },
     {
       "name": "success with its certificate",
@@ -28,10 +28,14 @@
       "http": 200,
       "body": {
         "status": "OK",
-        "c": "cs210n14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2c6xzu2e"
+        "c": [
+          "cs210n14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2c6xzu2e"
+        ]
       },
       "expect": "ok",
-      "signature": "cs210n14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2c6xzu2e"
+      "certificates": [
+        "cs210n14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2c6xzu2e"
+      ]
     },
     {
       "name": "split success with both certificates",
@@ -39,12 +43,16 @@
       "http": 200,
       "body": {
         "status": "OK",
-        "c": "cs210n14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2c6xzu2e",
-        "c2": "cs210n1ehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumngyuulcn"
+        "c": [
+          "cs210n14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2c6xzu2e",
+          "cs210n1ehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumngyuulcn"
+        ]
       },
       "expect": "ok",
-      "signature": "cs210n14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2c6xzu2e",
-      "changeSignature": "cs210n1ehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumngyuulcn"
+      "certificates": [
+        "cs210n14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2c6xzu2e",
+        "cs210n1ehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumngyuulcn"
+      ]
     },
     {
       "name": "a split that certifies only its first output",
@@ -52,10 +60,35 @@
       "http": 200,
       "body": {
         "status": "OK",
+        "c": [
+          "cs210n14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2c6xzu2e"
+        ]
+      },
+      "expect": "unverifiable",
+      "why": "c holds one certificate per p, in order; the last p is not a lesser note"
+    },
+    {
+      "name": "a certificate as a bare string",
+      "op": "mutation",
+      "http": 200,
+      "body": {
+        "status": "OK",
         "c": "cs210n14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2c6xzu2e"
       },
       "expect": "unverifiable",
-      "why": "the change is owed its certificate in c2 exactly as the first output is in c; the change is not a lesser note"
+      "why": "c is an array since luds 3751008; a bare string is the shape before it, and certifies nothing a current WALLET reads. The note exists regardless"
+    },
+    {
+      "name": "a split certified in c and c2",
+      "op": "split",
+      "http": 200,
+      "body": {
+        "status": "OK",
+        "c": "cs210n14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2c6xzu2e",
+        "c2": "cs210n1ehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumngyuulcn"
+      },
+      "expect": "unverifiable",
+      "why": "the c and c2 of a split before luds bea9255: the swap landed, but neither certificate is where a WALLET looks"
     },
     {
       "name": "melt success with its verify",
@@ -99,7 +132,7 @@
         "reason": "pending"
       },
       "expect": "pending",
-      "why": "the exact reason string LUD-25 specifies for a k1 mid-melt"
+      "why": "the exact reason LUD-25 fixes for a pending Q: mid-melt, or named by an open mint invoice"
     },
     {
       "name": "already in use",
@@ -110,7 +143,7 @@
         "reason": "already in use"
       },
       "expect": "spent",
-      "why": "the exact reason LUD-25 fixes for a spend that opens a burned note at the callback"
+      "why": "the exact reason LUD-25 fixes for a spend that opens a burned note at the callback, or a p naming an outstanding or burned one"
     },
     {
       "name": "unknown note",
@@ -173,6 +206,28 @@
         "reason": "This mint is sunsetting - splits are disabled."
       },
       "expect": "error"
+    },
+    {
+      "name": "insufficient value",
+      "op": "split",
+      "http": 200,
+      "body": {
+        "status": "ERROR",
+        "reason": "insufficient value"
+      },
+      "expect": "error",
+      "why": "the last p would be worth less than 1000 msat; nothing was burned"
+    },
+    {
+      "name": "rate limited",
+      "op": "mutation",
+      "http": 200,
+      "body": {
+        "status": "ERROR",
+        "reason": "rate limited"
+      },
+      "expect": "error",
+      "why": "any request of LUD-25 or LUD-26 MAY be answered \"rate limited\", changing no state: retry later"
     },
     {
       "name": "error with no reason",
