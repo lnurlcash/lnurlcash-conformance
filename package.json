@@ -50,7 +50,7 @@
   },
   "scripts": {
     "generate": "node tools/generate.mjs",
-    "test": "node tools/selfcheck.mjs",
+    "test": "node tools/selfcheck.mjs && node tools/exports.mjs",
     "mint": "node mock-mint/index.mjs",
     "check": "npm run generate && git diff --exit-code vectors/ && npm test && node tools/selfgrade.mjs",
     "prepublishOnly": "npm run check"

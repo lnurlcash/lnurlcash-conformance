@@ -84,15 +84,7 @@ jobs:
         run: npm audit --omit=dev --audit-level=high
 
       - name: Verify public exports load
-        run: |
-          node --input-type=module <<'NODE'
-          const grader = await import('lnurlcash-conformance')
-          const mock = await import('lnurlcash-conformance/mock-mint')
-          const expected = ['gradeMint', 'gradeRegistration', 'readFeeAdvertisement', 'decodeCx1']
-          const missing = expected.filter(name => typeof grader[name] !== 'function')
-          if (missing.length) throw new Error(`Missing exports: ${missing.join(', ')}`)
-          if (!Object.keys(mock).length) throw new Error('mock-mint exports nothing')
-          NODE
+        run: node tools/exports.mjs
 
       - name: Pack exact release artefact
         id: pack
