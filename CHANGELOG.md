@@ -4,6 +4,23 @@ Semantic versioning. While the LUD-25 draft is unmerged, `0.x` minor bumps
 may add or tighten checks that a previously-passing mint now fails; pin an
 exact version if you gate CI on the grade.
 
+## 0.19.0 - 2026-12-05
+
+**LUD-25 and LUD-26 as of luds `b071263`.**
+
+- **Melt bounds.** A note's `withdrawRequest` offers `maxWithdrawable` = its
+  value and `minWithdrawable` = that value rounded down to whole sats, so a
+  wallet that invoices only in whole sats can melt a note with a msat
+  remainder; the mint keeps what the `pr` leaves. A mint that offers
+  `minWithdrawable` equal to a value with a msat remainder now fails the new
+  check 'offers a melt from the value rounded down to whole sats
+  (minWithdrawable)'.
+- Grader exports `minWithdrawableOf` and `meltPaidMsat`; the mock mint
+  accepts a melt `pr` anywhere in those bounds and gains the
+  `exactMinWithdrawable` fault.
+- `spec-vectors.json` mirrors luds `b071263`, adding `fees.melt`;
+  `withdraw-info.json` accepts a value with a msat remainder.
+
 ## 0.18.0 - 2026-12-04
 
 **BREAKING: LUD-25 and LUD-26 as of luds `67fbf61`.** Every vector, the

@@ -96,6 +96,7 @@ must survive:
 | `--malformedJson` | replies with something that is not JSON |
 | `--echoWrongK1` | answers the informational GET with a different `k1` |
 | `--lieAboutValue=N` | reports a `maxWithdrawable` it never signed |
+| `--exactMinWithdrawable` | offers `minWithdrawable` equal to the value rather than rounded down to whole sats (luds `b071263`) |
 | `--signatureLayout=leading` | emits the recovery id at the other end |
 | `--signatures=false` | certifies nothing. LUD-25 has a mint certify every note with a `cs1` over `hex(Q)` (a MUST since luds `fd80cdd`), so the grader fails it |
 | `--certificateTime=none\|future\|unsigned` | certifies in the 65-byte form without `t`, an hour ahead of the clock, or with a `t` the signature does not cover |
@@ -306,7 +307,7 @@ npx lnurlcash-conform mint@example.com --note='lnurlw://...?k1=...' --spend
 
 It burns the note it is given and prints where the value ended up. The
 note's `k1` may be any spend of it: a bearer note's 64-hex preimage, a `ck1`
-or a `cw1`. It grades LUD-25 as of luds `67fbf61`: every note is a taproot
+or a `cw1`. It grades LUD-25 as of luds `b071263`: every note is a taproot
 output key `Q`; a swap is one form-encoded POST to the callback carrying every
 `k1` to burn, a `p` for every resulting note and one fewer `amount` than `p`,
 and is free; its certificates come back in `c`, an array with one per `p`; a

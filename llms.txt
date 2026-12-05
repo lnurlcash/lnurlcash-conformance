@@ -11,7 +11,7 @@ Plain JSON in vectors/, loadable from any language, listed in
 vectors/index.json:
 
 cash-derivation.json LUD-25 m/139' note secrets, plus BIP-32 vector 1
-spec-vectors.json    luds' own 25-vectors.json and 26-vectors.json (luds 67fbf61) as
+spec-vectors.json    luds' own 25-vectors.json and 26-vectors.json (luds b071263) as
                      lud25/lud26, same shape, every value checked against a copy of the luds
                      files: cs1 amount parsing, bearer time claims, a timelocked note, a
                      4-leaf script tree, domain canonicalisation, fees and swaps, LUD-25
@@ -54,7 +54,7 @@ over hex(Q). The mock evaluates only a bearer hashlock leaf, under any
 internal key and depth; any other script is refused as unverifiable.
 
 Misbehaviour flags: dropAfterMutation, unconfirmedMutation, malformedJson,
-echoWrongK1, lieAboutValue, signatureLayout=leading, signatures=false,
+echoWrongK1, lieAboutValue, exactMinWithdrawable, signatureLayout=leading, signatures=false,
 serverGeneratedSecrets, meltNeverSettles, meltAlwaysFails,
 slowMs, sunset, baseFeeMsat, feePpm, verify=false, withdrawLinkForm=lnurlw
 (the lnurlw:// spelling of withdrawLink; default is the plain https://, as
@@ -111,7 +111,7 @@ softly: a mint publishing none of them loses nothing, a published field of
 the wrong shape warns, and a signature under a key the mint publishes in
 previousPubkeys is accepted as its own.
 
---spend grades LUD-25 as of luds 67fbf61: a swap is one form-encoded POST
+--spend grades LUD-25 as of luds b071263: a swap is one form-encoded POST
 (k1 repeated, p repeated, one fewer amount than p), free, answered with c as
 an array, one cs1 per p; a GET without pr and a POST with pr are refused.
 Besides the rotate, three-way split, merge, retry and refusal checks it moves
@@ -201,7 +201,9 @@ fees    lnurlcash.fees = {"base_msat", "ppm"} on the mint payRequest and the
         withdrawRequest, the same in both; every mint invoice quotes
         lnurlcash.credit, at least amount - base - floor(amount*ppm/1e6),
         whole msat, refused "insufficient value" under 1000 msat. Swaps are
-        free; a melt pays exactly the note's value (fees.json)
+        free; a melt pays a pr from the value rounded down to whole sats
+        (minWithdrawable) up to the value (maxWithdrawable), an amountless
+        pr the value, and the mint keeps the rest (fees.json, fees.melt)
 
 Recover from digest with NO further hashing (prehash off). Verifiers MUST
 also accept recovery_id || r || s. Library layouts differ:

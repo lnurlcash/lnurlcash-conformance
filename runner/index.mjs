@@ -279,6 +279,14 @@ export const applyMintFee = (gross, fee) => gross - (fee?.baseFeeMsat ?? 0) - pr
 // refused as "insufficient value".
 const MIN_NOTE_MSAT = 1000
 
+// A melt's bounds (luds b071263): maxWithdrawable is the note's value and
+// minWithdrawable that value rounded down to whole satoshis. A pr without
+// an amount (null) is paid the value; SERVICE keeps what a pr leaves. null
+// where the pr is out of bounds.
+export const minWithdrawableOf = value => Math.floor(value / 1000) * 1000
+export const meltPaidMsat = (value, asked) =>
+  asked === null ? value : asked >= minWithdrawableOf(value) && asked <= value ? asked : null
+
 // lnurlcash.fees, {"base_msat", "ppm"} (luds 3751008), out of a mint
 // payRequest or a withdrawRequest, as {baseFeeMsat, feePpm}: null where it
 // is missing or is not two non-negative integers, ppm under a million.
@@ -1641,6 +1649,15 @@ export const gradeNote = async (noteUrl, report, options = {}) => {
     return `${info.maxWithdrawable} msat`
   })
   if (!info?.callback) return
+
+  await report.check('offers a melt from the value rounded down to whole sats (minWithdrawable)', async () => {
+    const want = minWithdrawableOf(info.maxWithdrawable)
+    assert(
+      info.minWithdrawable === want,
+      `minWithdrawable is ${info.minWithdrawable} for a note worth ${info.maxWithdrawable} msat; LUD-25 says ${want}, so a WALLET that invoices only in whole sats can melt it`
+    )
+    return want === info.maxWithdrawable ? `${want} msat, a whole number of sats` : `${want} to ${info.maxWithdrawable} msat`
+  })
 
   const value = info.maxWithdrawable
   const mintPubkey = info.lnurlcash?.mintPubkey

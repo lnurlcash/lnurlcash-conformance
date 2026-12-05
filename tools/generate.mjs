@@ -594,7 +594,7 @@ const legacyBranch = (mnemonic, host) => {
 // selfcheck compares every value with a typed copy of the luds files
 // (tools/luds/), so a spec edit and a generator bug can never silently agree.
 
-const LUDS_COMMIT = '67fbf61'
+const LUDS_COMMIT = 'b071263'
 
 const keyPathSpendVectorOf = (secretKey, domain) => {
   const Q = schnorr.getPublicKey(secretKey)
@@ -721,9 +721,15 @@ const swapOutputsOf = (valuesIn, amounts) => {
   const rest = valuesIn.reduce((a, b) => a + b, 0) - amounts.reduce((a, b) => a + b, 0)
   return rest < MIN_NOTE_MSAT ? null : [...amounts, rest]
 }
+// A melt's bounds (luds b071263): maxWithdrawable is the note's value,
+// minWithdrawable that value rounded down to whole sats; a pr without an
+// amount is paid the value, and SERVICE keeps what a pr leaves.
+const minWithdrawableOf = value => Math.floor(value / 1000) * 1000
+const meltPaidOf = (value, asked) =>
+  asked === null ? value : asked >= minWithdrawableOf(value) && asked <= value ? asked : null
 const lud25Fees = () => ({
   description:
-    "The credit that fees describe at minting, in whole millisatoshis (error: the invoice request is refused; SERVICE's quoted credit may be higher), and a swap's outputs, which keep the value.",
+    "The credit that fees describe at minting, in whole millisatoshis (error: the invoice request is refused; SERVICE's quoted credit may be higher); a swap's outputs, which keep the value; and a melt's bounds, where pr_amount_msat null is a pr without an amount, paid_msat is what the pr gets and kept_msat what SERVICE keeps of the burned note (error true: the pr is rejected, any reason).",
   mint: [
     [100_500, 0, 0],
     [100_000, 1000, 2000],
@@ -744,6 +750,26 @@ const lud25Fees = () => ({
   ].map(([values_in_msat, amounts_msat]) => {
     const out = swapOutputsOf(values_in_msat, amounts_msat)
     return {values_in_msat, amounts_msat, ...(out ? {values_out_msat: out} : {error: 'insufficient value'})}
+  }),
+  melt: [
+    [98_800, 98_000],
+    [98_800, 98_400],
+    [98_800, 98_800],
+    [98_800, null],
+    [98_800, 97_999],
+    [98_800, 98_801],
+    [10_000_000, 10_000_000],
+    [10_000_000, 9_999_000],
+    [1999, 1000]
+  ].map(([value_msat, pr_amount_msat]) => {
+    const paid = meltPaidOf(value_msat, pr_amount_msat)
+    return {
+      value_msat,
+      minWithdrawable: minWithdrawableOf(value_msat),
+      maxWithdrawable: value_msat,
+      pr_amount_msat,
+      ...(paid === null ? {error: true} : {paid_msat: paid, kept_msat: value_msat - paid})
+    }
   })
 })
 
@@ -857,7 +883,7 @@ const specWithdrawInfo = (domain, mintPubkey) => (value, k1, Q) => ({
   callback: `https://${domain}/w/cb`,
   ...(k1 ? {k1} : {}),
   defaultDescription: '',
-  minWithdrawable: value,
+  minWithdrawable: minWithdrawableOf(value),
   maxWithdrawable: value,
   payLink: `https://${domain}/.well-known/lnurlp/mint`,
   lnurlcash: {mintPubkey, fees: SPEC_FEES, ...(value ? {c: specCertificate(domain, Q, value).cs1} : {})}
@@ -890,7 +916,7 @@ const lud25Transcripts = (domain, A, bearer) => {
   const melted = verify => ({status: 'OK', verify})
   const any = specError('<reason>')
   return {
-    description: `In order, at a SERVICE on ${domain} with fees {"base_msat": 1000, "ppm": 0} and no notes yet, which mints the bearer note. Certificates are by the certificates key at t = ${CERT_T}; <mint pr> is the mint invoice, <pr> any BOLT-11 invoice for the note's value or without an amount, <verify> and <verify 2> the unguessable verify URLs of the two melts of <pr>, and <preimage> the preimage of <pr>; <reason> is any reason; a POST step lists its form-encoded body; an event step marks something that happens outside the requests. Key-path notes are A (key_path_spend's) and B to I and unknown, each with sk sha256("LUD-25 transcript note <name>").`,
+    description: `In order, at a SERVICE on ${domain} with fees {"base_msat": 1000, "ppm": 0} and no notes yet, which mints the bearer note. Certificates are by the certificates key at t = ${CERT_T}; <mint pr> is the mint invoice, <pr> any BOLT-11 invoice the note's withdrawRequest allows (here the note's value, a whole number of satoshis) or without an amount, <verify> and <verify 2> the unguessable verify URLs of the two melts of <pr>, and <preimage> the preimage of <pr>; <reason> is any reason; a POST step lists its form-encoded body; an event step marks something that happens outside the requests. Key-path notes are A (key_path_spend's) and B to I and unknown, each with sk sha256("LUD-25 transcript note <name>").`,
     steps: [
       {request: `GET ${payLink}`, response: specMintPayRequest(domain, MINT_PUBKEY)},
       {request: `GET ${MINT_CB}?amount=10001000&comment=${h}`, response: specInvoice('<mint pr>', 10_000_000)},
@@ -2291,6 +2317,12 @@ const withdrawInfo = {
   accepted: [
     {name: 'minimal valid', body: noteInfo({minWithdrawable: 0}), maxWithdrawable: 21000},
     {name: 'minWithdrawable omitted', body: (({minWithdrawable, ...rest}) => rest)(noteInfo()), maxWithdrawable: 21000},
+    {
+      name: 'a value with a msat remainder',
+      body: noteInfo({minWithdrawable: 21000, maxWithdrawable: 21500}),
+      maxWithdrawable: 21500,
+      why: 'minWithdrawable is the value rounded down to whole satoshis, so a WALLET that invoices only in whole sats can melt (luds b071263)'
+    },
     {
       name: 'echoed k1 in a different casing',
       body: noteInfo({k1: K1_A.toUpperCase()}),

@@ -50,7 +50,7 @@ import {
   signRegistration,
   verifyRegistration
 } from '../runner/share.mjs'
-import {applyMintFee as graderApplyMintFee, readFees} from '../runner/index.mjs'
+import {applyMintFee as graderApplyMintFee, meltPaidMsat as graderMeltPaidMsat, minWithdrawableOf as graderMinWithdrawableOf, readFees} from '../runner/index.mjs'
 
 const VECTORS = join(dirname(fileURLToPath(import.meta.url)), '..', 'vectors')
 const load = name => JSON.parse(readFileSync(join(VECTORS, name), 'utf8'))
@@ -1862,6 +1862,17 @@ check('spec-vectors: lud25 fees follow from the formula, and the grader computes
     if (c.error) assert(c.error === 'insufficient value' && rest < 1000, `swap ${JSON.stringify(c.amounts_msat)}: rest ${rest}, no reason to refuse`)
     else assert(JSON.stringify(c.values_out_msat) === JSON.stringify([...c.amounts_msat, rest]), `swap ${JSON.stringify(c.amounts_msat)}: outputs`)
   }
+  for (const c of f.melt) {
+    const label = `melt of ${c.value_msat} into ${c.pr_amount_msat ?? 'no amount'}`
+    const min = c.value_msat - (c.value_msat % 1000)
+    assert(c.maxWithdrawable === c.value_msat && c.minWithdrawable === min && graderMinWithdrawableOf(c.value_msat) === min, `${label}: bounds`)
+    const asked = c.pr_amount_msat
+    const paid = asked === null ? c.value_msat : asked >= min && asked <= c.value_msat ? asked : null
+    assert(graderMeltPaidMsat(c.value_msat, asked) === paid, `${label}: the grader pays another amount`)
+    if (c.error) assert(c.error === true && paid === null, `${label}: no reason to reject`)
+    else assert(c.paid_msat === paid && c.kept_msat === c.value_msat - paid && c.kept_msat < 1000, `${label}: paid ${paid}`)
+  }
+  assert(f.melt.some(c => c.kept_msat > 0) && f.melt.some(c => c.error), 'no melt keeps a remainder, or none is rejected')
 })
 
 // A request line of a transcript: method, URL and its form body.
@@ -1949,7 +1960,7 @@ check('spec-vectors: lud25 transcripts hold together: every note state, value, c
         continue
       }
       const value = state === 'outstanding' ? notes.get(q).value : 0
-      assert(r.tag === 'withdrawRequest' && r.minWithdrawable === value && r.maxWithdrawable === value, `${label}: worth ${value}`)
+      assert(r.tag === 'withdrawRequest' && r.minWithdrawable === value - (value % 1000) && r.maxWithdrawable === value, `${label}: worth ${value}`)
       assert(byP ? r.k1 === undefined : r.k1 === url.searchParams.get('k1'), `${label}: k1`)
       assert(r.lnurlcash.mintPubkey === v.certificates.mintPubkey && JSON.stringify(r.lnurlcash.fees) === '{"base_msat":1000,"ppm":0}' && r.payLink, `${label}: lnurlcash and payLink`)
       assert(value ? certOk(r.lnurlcash.c, q, value) : r.lnurlcash.c === undefined, `${label}: certificate`)
@@ -2169,7 +2180,7 @@ check('spec-vectors: the lud26 transcript holds together: registration, the cx1 
     if (url.pathname === '/w') {
       const q = decodeNoteRef(url.searchParams.get('p'))
       const value = credited.get(q)
-      assert(value && res.maxWithdrawable === value && res.minWithdrawable === value, `${label}: worth ${value}`)
+      assert(value && res.maxWithdrawable === value && res.minWithdrawable === value - (value % 1000), `${label}: worth ${value}`)
       const c = decodeCertificate(res.lnurlcash.c)
       assert(c && c.amountMsat === value && bytesToHex(recoverX(c.signature, lsmDigest(`LNURLcash:${domain}:${value}:${q}:${c.t}`))) === mintPubkey.slice(2), `${label}: certificate`)
       continue

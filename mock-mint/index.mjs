@@ -180,6 +180,7 @@ const DEFAULTS = {
   echoWrongK1: false,
   // report a maxWithdrawable that is not what the note is worth
   lieAboutValue: 0,
+  exactMinWithdrawable: false,
   // hang up mid-mutation, leaving the outcome genuinely unknown to the
   // caller while the mutation itself still lands
   dropAfterMutation: false,
@@ -1446,7 +1447,9 @@ export const createMockMint = async (options = {}) => {
           callback: `${origin}/w/cb`,
           ...(echo === undefined ? {} : {k1: echo}),
           defaultDescription: 'an LNURLcash note',
-          minWithdrawable: value,
+          // the value rounded down to whole sats (luds b071263), unless a
+          // fixture keeps the pre-b071263 shape
+          minWithdrawable: opts.exactMinWithdrawable ? value : value - (value % 1000),
           maxWithdrawable: value + opts.lieAboutValue,
           // LUD-19 payLink, a MUST: it tells a WALLET the link is a note.
           ...(opts.noteInfoPayLink
@@ -1535,16 +1538,18 @@ export const createMockMint = async (options = {}) => {
         if (opts.retriedMutation === 'replay' && melts.has(meltKey)) return send(melts.get(meltKey))
         if (note.state === 'burned') return fail(opts.burnedReason)
         if (note.state === 'pending') return fail('pending')
-        // a melt pays exactly the note's value: a pr for it, or amountless
+        // a melt pays a pr from the value rounded down to whole sats up to
+        // the value, or an amountless pr the value; the rest is kept
         const asked = bolt11AmountMsat(pr)
-        if (asked !== null && asked !== note.amountMsat) return fail(`pr must be for the note's value, ${note.amountMsat} msat, or carry no amount`)
+        const floorSat = note.amountMsat - (note.amountMsat % 1000)
+        if (asked !== null && (asked < floorSat || asked > note.amountMsat)) return fail(`pr must be for ${floorSat} to ${note.amountMsat} msat, or carry no amount`)
         note.state = 'pending'
         note.pendingSince = Date.now()
         const body = {status: 'OK'}
         // The melt's own payment preimage, which is NOT the note's spend.
         const meltPreimage = bytesToHex(randomBytes(32))
         const paymentHash = noteId(meltPreimage)
-        invoices.set(paymentHash, {amountMsat: note.amountMsat, preimage: meltPreimage, settled: false, pr})
+        invoices.set(paymentHash, {amountMsat: asked ?? note.amountMsat, preimage: meltPreimage, settled: false, pr})
         // a melt MUST carry verify (luds fd80cdd), and a retry gets it again
         if (opts.verify) body.verify = `${origin}/verify/${verifyTokenOf(paymentHash)}`
         melts.set(meltKey, body)

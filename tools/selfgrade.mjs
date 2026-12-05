@@ -223,6 +223,28 @@ for (const [options, what] of [
   console.log(`ok   ${what} caught, and the note brought home`)
 }
 
+// A note with a msat remainder offers its melt from the value rounded down
+// to whole sats (luds b071263); minWithdrawable equal to the value is caught.
+const MIN_WITHDRAWABLE = 'offers a melt from the value rounded down to whole sats (minWithdrawable)'
+for (const [options, pass, what] of [
+  [{}, true, 'a 21500 msat note offering 21000 to 21500'],
+  [{exactMinWithdrawable: true}, false, 'a 21500 msat note offering only 21500']
+]) {
+  const mint = await createMockMint(options)
+  try {
+    const k1 = bytesToHex(randomBytes(32))
+    mint.state.creditNote(k1, 21_500)
+    const report = createReport()
+    await gradeNote(`${mint.url}/w?k1=${k1}`, report, {})
+    const status = statusOf(report, MIN_WITHDRAWABLE)
+    if ((status === 'pass') !== pass) die(`${what}: ${status} ${detailOf(report, MIN_WITHDRAWABLE)}`)
+    if (pass && report.failed > 0) die(`${what} FAILED: ${report.results.filter(r => r.status === 'fail').map(r => `${r.name}: ${r.detail}`).join('; ')}`)
+  } finally {
+    await mint.close()
+  }
+  console.log(`ok   ${what} ${pass ? 'passes' : 'caught'}`)
+}
+
 const leaky = await grade({verifyLeaksEarly: true})
 if (leaky.failed === 0) {
   console.error('a mint serving preimages before settlement PASSED - the grader is blind')

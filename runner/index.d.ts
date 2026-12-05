@@ -64,6 +64,10 @@ export declare const invoiceAmountMsat: (pr: string) => number | null
  * floor(gross * ppm / 1e6), whole msat, refused below 1000 msat
  */
 export declare const applyMintFee: (gross: number, fee: MintFee | null) => number
+/** A note's minWithdrawable: its value rounded down to whole satoshis (luds b071263). */
+export declare const minWithdrawableOf: (value: number) => number
+/** What a melt of a note worth `value` pays a pr for `asked` msat (null: amountless), or null if out of bounds. */
+export declare const meltPaidMsat: (value: number, asked: number | null) => number | null
 
 /**
  * lnurlcash.fees out of a mint payRequest or a withdrawRequest, as a
