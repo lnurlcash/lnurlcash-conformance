@@ -48,6 +48,26 @@
       "maxWithdrawable": 21000
     },
     {
+      "name": "a value with a msat remainder",
+      "body": {
+        "tag": "withdrawRequest",
+        "callback": "https://mint.example/w/cb",
+        "k1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "minWithdrawable": 21000,
+        "maxWithdrawable": 21500,
+        "payLink": "https://mint.example/.well-known/lnurlp/mint",
+        "lnurlcash": {
+          "mintPubkey": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+          "fees": {
+            "base_msat": 1000,
+            "ppm": 2000
+          }
+        }
+      },
+      "maxWithdrawable": 21500,
+      "why": "minWithdrawable is the value rounded down to whole satoshis, so a WALLET that invoices only in whole sats can melt (luds b071263)"
+    },
+    {
       "name": "echoed k1 in a different casing",
       "body": {
         "tag": "withdrawRequest",

@@ -126,6 +126,8 @@ export interface MockMintOptions {
   echoWrongK1?: boolean
   /** report a maxWithdrawable that is not what the note is worth */
   lieAboutValue?: number
+  /** minWithdrawable equal to the value, as before luds b071263 (fault) */
+  exactMinWithdrawable?: boolean
   /** hang up mid-mutation, leaving the outcome unknown while it still lands */
   dropAfterMutation?: boolean
   /** reply 200 with a body that confirms nothing */
